@@ -9,10 +9,10 @@ local UI = {}
 ns.UI = UI
 
 local T = function(...) return ns.T(...) end
-local W, H, ROW_H = 640, 480, 44
+local W, H, ROW_H = 640, 500, 44
 local frame, scroll, content, emptyText, statusText, title, optionsButton
 local TABS = { "board", "mine", "jobs" }
-local LIST_TOP = { board = -88, mine = -186, jobs = -60 }
+local LIST_TOP = { board = -96, mine = -204, jobs = -66 }
 local MAX_REAGENTS = 8
 local tabButtons, rows, form = {}, {}, {}
 local current = "board"
@@ -80,11 +80,85 @@ local function clicked(fn)
   end
 end
 
-local function makeButton(parent, w, text)
-  local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+-- A 1-pixel frame around f.
+local function addBorder(f, r, g, b, a)
+  local function edge()
+    local t = f:CreateTexture(nil, "BORDER")
+    t:SetColorTexture(r, g, b, a)
+    return t
+  end
+  local top, bottom, left, right = edge(), edge(), edge(), edge()
+  top:SetPoint("TOPLEFT"); top:SetPoint("TOPRIGHT"); top:SetHeight(1)
+  bottom:SetPoint("BOTTOMLEFT"); bottom:SetPoint("BOTTOMRIGHT"); bottom:SetHeight(1)
+  left:SetPoint("TOPLEFT"); left:SetPoint("BOTTOMLEFT"); left:SetWidth(1)
+  right:SetPoint("TOPRIGHT"); right:SetPoint("BOTTOMRIGHT"); right:SetWidth(1)
+end
+
+-- Flat buttons: dark with a thin gold edge, or gold for the main action.
+local STYLES = {
+  normal  = { bg = { 0.10, 0.10, 0.10, 0.92 }, edge = { 0.55, 0.45, 0.20, 0.9 }, font = "GameFontNormal" },
+  primary = { bg = { 0.42, 0.28, 0.02, 0.95 }, edge = { 1, 0.82, 0, 0.9 }, font = "GameFontHighlight" },
+}
+
+local function makeButton(parent, w, text, style)
+  local s = STYLES[style or "normal"]
+  local b = CreateFrame("Button", nil, parent)
   b:SetSize(w, 22)
+  local bg = b:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:SetColorTexture(s.bg[1], s.bg[2], s.bg[3], s.bg[4])
+  addBorder(b, s.edge[1], s.edge[2], s.edge[3], s.edge[4])
+  local hl = b:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(1, 1, 1, 0.12)
+  local fs = b:CreateFontString(nil, "OVERLAY", s.font)
+  fs:SetPoint("CENTER", 0, 0)
+  b:SetFontString(fs)
+  b:SetNormalFontObject(s.font)
+  b:SetHighlightFontObject("GameFontHighlight")
+  b:SetDisabledFontObject("GameFontDisable")
+  b:SetScript("OnDisable", function(self) self:SetAlpha(0.55) end)
+  b:SetScript("OnEnable", function(self) self:SetAlpha(1) end)
   b:SetText(text or "")
   return b
+end
+
+-- A dark panel with a thin edge, behind a group of controls.
+local function makeCard(parent)
+  local c = CreateFrame("Frame", nil, parent)
+  local bg = c:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:SetColorTexture(0, 0, 0, 0.35)
+  addBorder(c, 1, 1, 1, 0.10)
+  return c
+end
+
+-- Tabs: text with a gold line under the open one.
+local function makeTab(parent, onClick)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetHeight(26)
+  b.sel = b:CreateTexture(nil, "BACKGROUND")
+  b.sel:SetAllPoints()
+  b.sel:SetColorTexture(1, 0.82, 0, 0.10)
+  b.line = b:CreateTexture(nil, "ARTWORK")
+  b.line:SetPoint("BOTTOMLEFT"); b.line:SetPoint("BOTTOMRIGHT")
+  b.line:SetHeight(2)
+  b.line:SetColorTexture(1, 0.82, 0, 1)
+  local hl = b:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(1, 1, 1, 0.06)
+  b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  b.label:SetPoint("CENTER", 0, 1)
+  b:SetScript("OnClick", clicked(onClick))
+  return b
+end
+
+local function setTab(b, text, count, open)
+  b.label:SetText(text .. "  " .. (count > 0 and "|cffffffff" or "|cff777777") .. count .. "|r")
+  b.label:SetTextColor(open and 1 or 0.65, open and 0.82 or 0.65, open and 0 or 0.65)
+  b.sel:SetShown(open)
+  b.line:SetShown(open)
+  b:SetWidth((b.label:GetStringWidth() or 100) + 28)
 end
 
 local function makeLabel(parent, text, font)
@@ -156,7 +230,7 @@ local function getRow(i)
   end
   r.buttons = {}
   for b = 1, 3 do
-    local btn = makeButton(r, 82)
+    local btn = makeButton(r, 82, nil, b == 1 and "primary" or nil)
     if b == 1 then btn:SetPoint("RIGHT", r, "RIGHT", -4, 0)
     else btn:SetPoint("RIGHT", r.buttons[b - 1], "LEFT", -2, 0) end
     r.buttons[b] = btn
@@ -316,7 +390,9 @@ local function refreshReagents()
     end
   end
   if not craft then form.rHint:SetText("|cff888888" .. T("F_REAGENTS_NONE") .. "|r")
-  elseif not list then form.rHint:SetText("|cff888888" .. T("F_REAGENTS_UNKNOWN") .. "|r")
+  elseif not list then
+    local many = ns.REAGENTS and ns.REAGENTS[craft.spellID and ("e" .. craft.spellID) or craft.itemID] == false
+    form.rHint:SetText("|cff888888" .. T(many and "F_REAGENTS_MANY" or "F_REAGENTS_UNKNOWN") .. "|r")
   else form.rHint:SetText("|cff888888" .. T("F_REAGENTS_HINT") .. "|r") end
   form.rHint:ClearAllPoints()
   if list then form.rHint:SetPoint("LEFT", form.reagents[math.min(#list, MAX_REAGENTS)], "RIGHT", 10, 0)
@@ -387,10 +463,14 @@ end
 
 local function buildForm()
   local p = CreateFrame("Frame", nil, frame)
-  p:SetPoint("TOPLEFT", 14, -56)
-  p:SetPoint("TOPRIGHT", -14, -56)
+  p:SetPoint("TOPLEFT", 22, -72)
+  p:SetPoint("TOPRIGHT", -22, -72)
   p:SetHeight(122)
   form.panel = p
+  form.card = makeCard(frame)
+  form.card:SetPoint("TOPLEFT", p, "TOPLEFT", -10, 8)
+  form.card:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 10, -2)
+  p:SetFrameLevel((form.card:GetFrameLevel() or 1) + 2) -- the controls above the card
 
   form.l1 = makeLabel(p)
   form.l1:SetPoint("TOPLEFT", 0, -4)
@@ -479,7 +559,7 @@ local function buildForm()
   end
   form.rHint = makeLabel(p, "", "GameFontHighlightSmall")
 
-  form.publish = makeButton(p, 120)
+  form.publish = makeButton(p, 120, nil, "primary")
   form.publish:SetPoint("RIGHT", p, "TOPRIGHT", 0, -36)
   form.publish:SetScript("OnClick", clicked(publish))
 
@@ -528,20 +608,24 @@ local function build()
 
   local prev
   for _, t in ipairs(TABS) do
-    local b = makeButton(frame, 150)
-    if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", 14, -28) end
-    b:SetScript("OnClick", clicked(function() current = t; UI.refresh() end))
+    local b = makeTab(frame, function() current = t; UI.refresh() end)
+    if prev then b:SetPoint("LEFT", prev, "RIGHT", 2, 0) else b:SetPoint("TOPLEFT", 14, -28) end
     tabButtons[t] = b
     prev = b
   end
-  optionsButton = makeButton(frame, 100)
-  optionsButton:SetPoint("TOPRIGHT", -14, -28)
+  local sep = frame:CreateTexture(nil, "ARTWORK")
+  sep:SetColorTexture(1, 1, 1, 0.12)
+  sep:SetPoint("TOPLEFT", 12, -54)
+  sep:SetPoint("TOPRIGHT", -12, -54)
+  sep:SetHeight(1)
+  optionsButton = makeButton(frame, 90)
+  optionsButton:SetPoint("TOPRIGHT", -14, -29)
   optionsButton:SetScript("OnClick", clicked(function() ns.Options.open() end))
 
   -- board options
   form.board = CreateFrame("Frame", nil, frame)
-  form.board:SetPoint("TOPLEFT", 12, -56)
-  form.board:SetPoint("TOPRIGHT", -12, -56)
+  form.board:SetPoint("TOPLEFT", 12, -62)
+  form.board:SetPoint("TOPRIGHT", -12, -62)
   form.board:SetHeight(28)
   form.only = makeCheck(form.board, function(self)
     ns.db.settings.onlyCraftable = self:GetChecked() and true or false
@@ -580,13 +664,11 @@ function UI.refresh()
   form.sync:SetText(T("SYNC"))
 
   local counts = { board = #ns.Orders.board(), mine = #ns.Orders.ownList(), jobs = #ns.Orders.jobs() }
-  for t, b in pairs(tabButtons) do
-    b:SetText(T("TAB_" .. t) .. " (" .. counts[t] .. ")")
-    if t == current then b:LockHighlight() else b:UnlockHighlight() end
-  end
+  for t, b in pairs(tabButtons) do setTab(b, T("TAB_" .. t), counts[t], t == current) end
 
   form.board:SetShown(current == "board")
   form.panel:SetShown(current == "mine")
+  form.card:SetShown(current == "mine")
   form.only:SetChecked(ns.db.settings.onlyCraftable)
   if current == "mine" then refreshForm() end
 

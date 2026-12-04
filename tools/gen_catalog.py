@@ -126,9 +126,14 @@ lua.append("-- reagents per craft: [item ID] or e<enchant spell> = { reagent ite
 lua.append("ns.REAGENTS = {")
 def sort_key(k):
     return (1, int(k[1:])) if isinstance(k, str) else (0, k)
+def lua_key(k):
+    return k if isinstance(k, str) else "[%d]" % k
 for k in sorted(reagents, key=sort_key):
     flat = ", ".join("%d, %d" % (i, n) for i, n in reagents[k][1])
-    lua.append("  %s = { %s }," % (k if isinstance(k, str) else "[%d]" % k, flat))
+    lua.append("  %s = { %s }," % (lua_key(k), flat))
+lua.append("  -- made from different reagents depending on the recipe")
+for k in sorted(ambiguous, key=sort_key):
+    lua.append("  %s = false," % lua_key(k))
 lua.append("}")
 lua.append("")
 

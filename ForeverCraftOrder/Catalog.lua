@@ -2696,4 +2696,11 @@ ns.REAGENTS = {
   e1249071 = { 11176, 10, 11175, 4, 11178, 2 },
   e1294054 = { 248822, 1, 14343, 2, 16204, 12, 16202, 4 },
   e1328948 = { 11178, 2, 11176, 8, 11175, 2, 12361, 1 },
+  -- made from different reagents depending on the recipe
+  [3577] = false,
+  [6037] = false,
+  [7076] = false,
+  [7080] = false,
+  [10577] = false,
+  [217287] = false,
 }
