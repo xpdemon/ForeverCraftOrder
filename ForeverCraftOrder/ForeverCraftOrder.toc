@@ -4,6 +4,7 @@
 ## Author: xpdemon
 ## Notes-frFR: Commandes de craft entre joueurs : publie une commande, les artisans qui ont l'addon l'acceptent. /fco
 ## Version: @project-version@
+## X-Curse-Project-ID: 1850862
 ## SavedVariables: ForeverCraftOrderDB
 ## IconTexture: Interface\Icons\Trade_BlackSmithing
 ## AddonCompartmentFunc: ForeverCraftOrder_OnAddonCompartmentClick
