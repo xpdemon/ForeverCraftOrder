@@ -390,7 +390,7 @@ end)
 -- Slash commands and the addon compartment
 
 local function help()
-  for _, k in ipairs({ "HELP_OPEN", "HELP_NEW", "HELP_OPTIONS", "HELP_SYNC", "HELP_MINIMAP", "HELP_TEST", "HELP_DEBUG" }) do ns.say(ns.T(k)) end
+  for _, k in ipairs({ "HELP_OPEN", "HELP_NEW", "HELP_OPTIONS", "HELP_CATALOG", "HELP_SYNC", "HELP_MINIMAP", "HELP_TEST", "HELP_DEBUG" }) do ns.say(ns.T(k)) end
 end
 
 -- A slash command is typed and sent with Enter: a hardware event, like a click, so the
@@ -405,6 +405,8 @@ SlashCmdList.FOREVERCRAFTORDER = function(msg)
     if ns.UI then ns.UI.show("mine") end
   elseif msg == "options" or msg == "config" then
     if ns.Options then ns.Options.open() end
+  elseif msg == "catalogue" or msg == "catalog" then
+    if ns.Browse then ns.Browse.show() end
   elseif msg == "minimap" then
     ns.Minimap.toggle()
   elseif msg == "test" then

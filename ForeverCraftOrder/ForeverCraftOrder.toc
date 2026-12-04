@@ -16,6 +16,9 @@ Channel.lua
 Chat.lua
 Orders.lua
 Recipes.lua
+Catalog.lua
+Crafters.lua
 UI.lua
+Browse.lua
 Options.lua
 Minimap.lua

@@ -17,6 +17,8 @@ move-folders:
 ignore:
   - README.md
   - tests
+  - tools
+  - data
   - docs
   - release.ps1
   - .gitignore

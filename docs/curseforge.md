@@ -2,7 +2,8 @@
 
 **Crafting orders between players for WoW Forever**, in the spirit of retail's crafting orders.
 
-- **Post an order**: an item (shift-click or drag it) or an **enchant**, quantity, materials provided (none / all / some) and a tip.
+- **Post an order**: an item or an **enchant**, picked in the **recipe catalog** (every recipe in the game, by profession, with a search) — no need to own it or see a link. Quantity, materials provided (none / all / some) and a tip.
+- **Known crafters**: the catalog shows which addon users can craft each recipe.
 - **Crafters with the addon** see every order in a list, with "You can craft it" for the recipes they know. One click on **Accept**: first come, first served.
 - **Get in touch**: Whisper / Invite buttons, alerts on both sides, "My jobs" tab for the crafter.
 - Orders are posted in **Trade** or in the addon's **own channel** (your choice in the options).
@@ -16,6 +17,7 @@ On Forever realms, addons can neither write in chat nor send hidden messages in 
 
 - `/fco` — open the window (also the minimap button)
 - `/fco new` — new order
+- `/fco catalog` — the recipe catalog
 - `/fco options` — settings (also Esc > Options > AddOns)
 - `/fco sync` — ask other users for the orders they know
 - `/fco minimap` — show or hide the minimap button
@@ -32,7 +34,8 @@ On Forever realms, addons can neither write in chat nor send hidden messages in 
 
 **Commandes de craft entre joueurs pour WoW Forever**, sur le modèle des commandes de retail.
 
-- **Publie une commande** : objet ou **enchantement**, quantité, compos fournies ou non, pourboire.
+- **Publie une commande** : objet ou **enchantement**, choisi dans le **catalogue** de toutes les recettes du jeu (sans l'avoir sur soi), quantité, compos fournies ou non, pourboire.
+- **Artisans connus** : le catalogue montre quels utilisateurs de l'addon savent faire chaque recette.
 - **Les artisans qui ont l'addon** la voient dans une liste (avec « Tu sais le faire ») et l'acceptent en un clic.
 - **Mise en relation** : boutons Chuchoter / Inviter, alertes des deux côtés.
 - Publication dans **Commerce** ou dans le **canal de l'addon**. Interface en français et en anglais.

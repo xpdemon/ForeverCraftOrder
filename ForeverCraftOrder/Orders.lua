@@ -13,7 +13,7 @@
 --   F:id                 owner -> crafter   done, thanks
 --   Q:id                 viewer -> owner    still open?
 --   P:id                 owner -> viewer    yes (else N, or K for the order's own crafter)
---   S                    anyone -> peer     send me the orders you know
+--   S                    anyone -> peer     send me the orders you know (and your recipes, see Crafters)
 --   O:id:owner:item:qty:mats:tip:postedAt   peer -> asker, one known order
 --                        (item is an item ID, or "e" .. spell ID for an enchant)
 --
@@ -358,6 +358,7 @@ ns.Comm.register("S", function(sender)
     ns.Comm.send(sender, ("O:%s:%s:%s:%d:%d:%d:%d"):format(
       o.id, o.owner, what, o.qty, o.mats, o.tip, o.postedAt))
   end
+  if ns.Crafters then ns.Crafters.sendTo(sender) end
 end)
 
 ns.Comm.register("O", function(sender, f)

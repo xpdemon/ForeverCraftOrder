@@ -268,6 +268,7 @@ local function refreshForm()
   fitRadio(form.toTrade, tradeText, not toAddon)
   fitRadio(form.toAddon, addonText, toAddon)
   form.publish:SetText(T("PUBLISH"))
+  form.catalog:SetText(T("CAT_BUTTON"))
   local craft = ns.craftFromText(form.item:GetText())
   form.preview:SetTexture(craft and ns.craftIcon(craft) or nil)
 end
@@ -372,6 +373,17 @@ local function buildForm()
   form.publish = makeButton(p, 120)
   form.publish:SetPoint("RIGHT", p, "TOPRIGHT", 0, -36)
   form.publish:SetScript("OnClick", clicked(publish))
+
+  form.catalog = makeButton(p, 120)
+  form.catalog:SetPoint("RIGHT", p, "TOPRIGHT", 0, -62)
+  form.catalog:SetScript("OnClick", clicked(function() ns.Browse.toggle() end))
+  form.catalog:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(T("CAT_BUTTON"))
+    GameTooltip:AddLine(T("CAT_BUTTON_TT"), 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  form.catalog:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
   -- shift-click on an item or an enchant while our box has the focus puts its link there
   local function onInsert(text)
@@ -495,6 +507,15 @@ function UI.toggle()
   if not frame then build() end
   frame:SetShown(not frame:IsShown())
 end
+
+-- A recipe picked in the catalog: its link goes into the order form.
+function UI.useCraft(link)
+  UI.show("mine")
+  form.item:SetText(link)
+  form.qty:SetFocus()
+end
+
+function UI.formItemText() return form.item and form.item:GetText() or "" end
 
 -- Opens the window on a tab ("board", "mine" or "jobs").
 function UI.show(tab)

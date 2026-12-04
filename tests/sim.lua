@@ -4,8 +4,9 @@
 -- UI.lua is not loaded (it needs real frames); everything else runs as in the game.
 
 local ADDON_DIR = (arg and arg[1]) or "ForeverCraftOrder"
-local FILES = { "Core.lua", "Locales.lua", "Comm.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua" }
-local UI_FILES = { "UI.lua", "Options.lua", "Minimap.lua" }
+local FILES = { "Core.lua", "Locales.lua", "Comm.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua",
+                "Catalog.lua", "Crafters.lua" }
+local UI_FILES = { "UI.lua", "Browse.lua", "Options.lua", "Minimap.lua" }
 
 -- ---------------------------------------------------------------------------
 -- world: clock, timers, network
@@ -102,6 +103,7 @@ local function newClient(name, opts)
   -- the .toc's version: nil = "@project-version@" not replaced (the sources: "dev")
   env.C_AddOns = { GetAddOnMetadata = function(_, k) if k == "Version" then return opts.version end end }
   env.GetSpellLink = function(id) return spellLink(id) end
+  env.C_Spell = { GetSpellName = function(id) return "Sort " .. id end }
   -- channels: by number or by name, as the game answers
   env.GetChannelName = function(key)
     for _, ch in ipairs(c.channels) do
@@ -192,7 +194,7 @@ local function newClient(name, opts)
     function f:RegisterEvent(ev) self.events[ev] = true end
     function f:SetScript(k, fn) self.scripts[k] = fn end
     function f:IsShown() return true end
-    function f:GetText() return self.text or "" end
+    function f:GetText() return rawget(self, "text") or "" end
     function f:SetText(t) assert(t == nil or type(t) == "string" or type(t) == "number", "SetText: " .. type(t)); self.text = t end
     function f:GetChecked() return false end
     function f:HasFocus() return false end
@@ -850,6 +852,81 @@ do
   for _, c in ipairs({ newer, older, dev, again, updated }) do c.online = false end
 end
 
+section("Catalogue des recettes")
+do
+  local cat = alice.ns.CATALOG
+  local n, forge, enchanting = 0, nil, nil
+  for _, p in ipairs(cat) do
+    n = n + #p.items + #p.enchants
+    if p.skillLine == 164 then forge = p end
+    if p.skillLine == 333 then enchanting = p end
+  end
+  check(#cat == 9 and n > 2000, "9 métiers, " .. n .. " recettes")
+  local function has(list, v) for _, x in ipairs(list) do if x == v then return true end end end
+  check(forge and has(forge.items, 2862) and forge.frFR == "Forge" and forge.enUS == "Blacksmithing", "Forge : Pierre à aiguiser grossière (2862)")
+  check(enchanting and has(enchanting.enchants, 7418), "Enchantement : Enchantement de bracelets - Vie mineure (7418)")
+
+  local buyer = newClient("Acheteur", { ui = true })
+  local B = buyer.ns.Browse
+  local ok, err = pcall(B.show)
+  check(ok, "fenêtre Catalogue" .. (ok and "" or (" : " .. tostring(err))))
+  local all = B.results("")
+  check(#all == n, "tous les métiers : " .. #all .. " recettes")
+  local found = B.results("objet 2862")
+  check(#found == 1 and found[1].itemID == 2862, "recherche par nom")
+  local spells = B.results("sort 7418")
+  check(#spells == 1 and spells[1].spellID == 7418, "recherche d'un enchantement")
+  B.pick(found[1])
+  advance(1)
+  check(buyer.ns.UI.formItemText() == itemLink(2862), "clic : l'objet est dans le formulaire de commande")
+  B.pick(spells[1])
+  advance(1)
+  check(buyer.ns.UI.formItemText() == spellLink(7418), "clic sur un enchantement : son lien est dans le formulaire")
+  ok, err = pcall(buyer.env.SlashCmdList.FOREVERCRAFTORDER, "catalogue")
+  check(ok, "/fco catalogue" .. (ok and "" or (" : " .. tostring(err))))
+  buyer.online = false
+end
+
+section("Artisans connus : partagés pendant la synchro")
+do
+  local recipes = { { name = "Bracelets", kind = "header" }, { name = "Bracelets", kind = "optimal", enchant = 7418 } }
+  for i = 1, 300 do recipes[#recipes + 1] = { name = "R" .. i, kind = "easy", item = 3000 + i } end
+  local smith = newClient("Forgeron", { classicRecipes = recipes, profession = "Enchantement" })
+  fire(smith, "TRADE_SKILL_SHOW"); advance(1)
+  local buyer = newClient("Client", { ui = true })
+  check(#buyer.ns.Crafters.who(nil, 7418) == 0, "personne n'est connu au départ")
+  local C = buyer.ns.Crafters
+  check(C.decode(C.encode(279978)) == 279978 and C.decode(C.encode("e7418")) == "e7418", "encodage des recettes (base 36)")
+
+  -- an order of the buyer is accepted by the smith at the same moment the smith answers a sync
+  local o = buyer.ns.Orders.create(3001, itemLink(3001), 1, 0, 0)
+  advance(0.1); pressEnter(buyer)
+  buyer.ns.db.peers[smith.full] = W.server
+  buyer.ns.Orders.requestSync(false)
+  advance(0.05)
+  smith.ns.Orders.accept(buyer.full .. "#" .. o.id)
+  advance(3)
+  check(o.status == "taken", "l'acceptation passe avant la liste des recettes")
+  advance(30)
+  local who = C.who(nil, 7418)
+  check(#who == 1 and who[1] == smith.full, "le client connaît l'enchanteur")
+  check(#C.who(3300) == 1 and #C.who(3301) == 0, "toute sa liste est arrivée (301 recettes)")
+  local ok, err = pcall(buyer.ns.Browse.show)
+  check(ok, "catalogue avec artisans connus" .. (ok and "" or (" : " .. tostring(err))))
+
+  -- the smith forgets a recipe list part: a new sync replaces the old list
+  buyer.ns.db.crafters[smith.full].keys[999999] = true
+  advance(200)
+  buyer.ns.Orders.requestSync(false)
+  advance(40)
+  check(buyer.ns.db.crafters[smith.full].keys[999999] == nil, "une nouvelle liste remplace l'ancienne")
+  -- forgotten after two weeks
+  W.server = W.server + 15 * 86400
+  buyer.ns.Crafters.cleanup()
+  check(#C.who(nil, 7418) == 0, "oublié après deux semaines sans nouvelles")
+  smith.online = false; buyer.online = false
+end
+
 section("Interface : construction et affichage des trois onglets")
 do
   local ui = newClient("Iris", { ui = true, recipes = { 2000 } })
@@ -924,7 +1001,7 @@ do
   check(#missing == 0, "aucune clé manquante " .. table.concat(missing, " "))
   -- every T("KEY") used in the code exists
   local used = {}
-  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "UI.lua", "Options.lua", "Minimap.lua" }) do
+  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua" }) do
     local fh = assert(io.open(ADDON_DIR .. "/" .. file))
     local src = fh:read("*a"); fh:close()
     for key in src:gmatch("T%(\"([%w_]+)\"[,%)]") do used[key] = file end -- not "TAB_" .. t

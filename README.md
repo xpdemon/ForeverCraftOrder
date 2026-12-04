@@ -22,10 +22,20 @@ le compte du canal. Seuls les **chuchotements d'addon** (invisibles, d'un joueur
 
 Une commande non republiée disparaît des listes après 60 min par défaut (bouton **Republier**).
 
-**Enchantements** : une commande peut demander un enchantement au lieu d'un objet. Dans le champ
-« Objet ou enchant. », shift-clic sur l'enchantement dans le métier d'un enchanteur (un lien
-[Enchantement] posté dans le chat ouvre sa fenêtre) ou sur un lien d'enchantement dans le chat, ou
-`enchant:ID`. L'artisan voit « Tu sais le faire » s'il connaît l'enchantement.
+**Catalogue** (bouton « Catalogue... » du formulaire, ou `/fco catalogue`) : toutes les recettes du jeu
+par métier (Forge, Couture, Travail du cuir, Ingénierie, Alchimie, Enchantement, Cuisine, Secourisme,
+fonte du Minage), avec une recherche par nom. Un clic met l'objet ou l'enchantement dans le formulaire :
+pas besoin de l'avoir sur soi ni d'en voir un lien. Les noms et icônes viennent du jeu, dans sa langue
+(ceux des objets arrivent du serveur au fil de l'affichage).
+
+**Enchantements** : une commande peut demander un enchantement au lieu d'un objet (catalogue, shift-clic
+sur un lien d'enchantement, ou `enchant:ID`). L'artisan voit « Tu sais le faire » s'il le connaît.
+
+**Artisans connus** : quand un joueur demande une synchro, l'addon de l'artisan lui envoie la liste des
+recettes que ce personnage connaît (lue dans sa fenêtre de métier). Le catalogue affiche alors, pour
+chaque recette, les artisans connus qui savent la faire (et tes autres personnages), oubliés après deux
+semaines sans nouvelles. Ces envois passent après tous les autres messages : ils ne retardent jamais
+une acceptation.
 
 **Mises à jour** : chaque message de l'addon porte sa version. Si un autre joueur a une version plus
 récente, l'addon le dit une fois par session (et aux connexions suivantes jusqu'à la mise à jour).
@@ -143,6 +153,19 @@ Mis en place une fois pour toutes :
 - le projet CurseForge, son ID dans le `.toc` (`## X-Curse-Project-ID`) ;
 - le secret `CF_API_TOKEN` du dépôt GitHub (jeton créé sur CurseForge > My API Tokens).
 
+## Régénérer le catalogue
+
+`ForeverCraftOrder/Catalog.lua` est généré à partir des tables du client Forever, exportées en CSV depuis
+wago.tools (onglet DB2, build Forever) : `SkillLineAbility`, `SpellEffect`, `SkillLine` (EN et FR). Les
+mettre dans `data/raw/` (`SkillLine.enUS.csv`, `SkillLine.frFR.csv`, `SkillLineAbility.csv`,
+`SpellEffect.csv` ; dossier hors git), puis :
+
+```powershell
+python tools\gen_catalog.py 1.60.1.71091
+```
+
+À refaire quand une mise à jour du jeu ajoute des recettes.
+
 ## Tests hors jeu
 
 Simulation de plusieurs clients (réseau, canaux et chat simulés, Lua 5.1) :
@@ -156,6 +179,7 @@ synchro, propriétaire hors ligne ou sans addon, limite de débit, vérification
 langue anglaise, canal de l'addon (connexion au clic, publication réservée à ses membres, quitter,
 renommer, refus, mot de passe), absence de Commerce, noms Forever (nom de famille, pas de royaume),
 mode test, fenêtre de métier classique et catégories repliées, enchantements, annonce de version,
+catalogue (recherche, choix d'un objet ou d'un enchantement), partage des artisans connus,
 bouton de la minimap, traductions complètes, et la construction
 de l'interface et des options (avec de faux cadres : la mise en page réelle n'est vérifiable qu'en jeu).
 Elle tourne aussi sur GitHub à chaque push.

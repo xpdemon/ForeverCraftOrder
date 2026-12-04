@@ -9,6 +9,9 @@ CLAUDE.md
 .release/
 CHANGELOG.md
 
+# Tables du client (wago.tools) pour tools/gen_catalog.py
+data/raw/
+
 # Artefacts OS
 .DS_Store
 Thumbs.db

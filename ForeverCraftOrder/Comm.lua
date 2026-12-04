@@ -16,6 +16,7 @@ ns.Comm = Comm
 local BURST, PER_SEC = 8, 1
 local tokens, stamp = BURST, nil
 local queue = {}
+local slow = {}              -- bulk messages (recipe lists): only when `queue` is empty
 local ticker
 local handlers = {}
 local recent = {}            -- [Name-Realm] = GetTime() of our last whisper to them
@@ -55,15 +56,16 @@ end
 
 function Comm.pump()
   refill()
-  while queue[1] and tokens >= 1 do
-    local p = queue[1]
+  while (queue[1] or slow[1]) and tokens >= 1 do
+    local q = queue[1] and queue or slow
+    local p = q[1]
     local ok, res = pcall(C_ChatInfo.SendAddonMessage, ns.PREFIX, p.msg, "WHISPER", p.target)
     local kind = ok and classify(res) or ("error " .. tostring(res))
     if kind == "throttle" then
       tokens = 0
       break
     end
-    table.remove(queue, 1)
+    table.remove(q, 1)
     tokens = tokens - 1
     if kind == "ok" then
       recent[p.target] = GetTime()
@@ -73,7 +75,7 @@ function Comm.pump()
       if p.onFail then pcall(p.onFail, kind) end
     end
   end
-  if queue[1] then
+  if queue[1] or slow[1] then
     if not ticker then ticker = C_Timer.NewTicker(0.5, Comm.pump) end
   elseif ticker then
     ticker:Cancel()
@@ -81,7 +83,8 @@ function Comm.pump()
   end
 end
 
-function Comm.send(target, msg, onFail)
+-- low: the slow lane (sent after every other message waiting).
+function Comm.send(target, msg, onFail, low)
   if ns.Test and ns.Test.intercept(target, msg) then return end -- the test mode's dummy player
   if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then return end
   -- our version rides at the end of every message: older clients ignore a field too many
@@ -90,7 +93,8 @@ function Comm.send(target, msg, onFail)
     ns.debug("message invalide", target, msg)
     return
   end
-  queue[#queue + 1] = { target = target, msg = msg, onFail = onFail }
+  local q = low and slow or queue
+  q[#q + 1] = { target = target, msg = msg, onFail = onFail }
   Comm.pump()
 end
 
