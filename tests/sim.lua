@@ -1025,19 +1025,19 @@ do
   check(ok, "options en anglais" .. (ok and "" or (" : " .. tostring(err))))
 end
 
-section("Thème clair")
+section("Thème bleu nuit")
 do
   local c = newClient("Peintre", { ui = true })
   local Th = c.ns.Theme
-  check(Th.ink("|cffffffff|Hitem:2862|h[Pierre]|h|r") == "|cff1c1c1c|Hitem:2862|h[Pierre]|h|r", "objet blanc : texte foncé")
-  check(Th.ink("|cnIQ2:|Hitem:1|h[X]|h|r") == "|cff1f8a1a|Hitem:1|h[X]|h|r", "couleur de qualité du client Midnight assombrie")
-  check(Th.ink("|cff40ff40Ouverte|r") == "|cff1f8a3aOuverte|r", "vert lisible sur fond clair")
+  check(Th.ink("|cff40ff40Ouverte|r") == "|cff40ff40Ouverte|r", "fond sombre : les couleurs du chat restent telles quelles")
   local r, g, b = Th.quality(1)
-  check(r < 0.2 and g < 0.2 and b < 0.2, "qualité commune : presque noir")
+  check(r > 0.9 and g > 0.9 and b > 0.9, "qualité commune : blanc")
+  local r2, g2 = Th.quality(2)
+  check(g2 > 0.9 and r2 < 0.3, "qualité peu commune : vert")
   local ok, err = pcall(c.ns.UI.show, "mine")
-  check(ok, "formulaire au thème clair" .. (ok and "" or (" : " .. tostring(err))))
+  check(ok, "formulaire au thème bleu nuit" .. (ok and "" or (" : " .. tostring(err))))
   ok, err = pcall(c.ns.Browse.show)
-  check(ok, "catalogue au thème clair" .. (ok and "" or (" : " .. tostring(err))))
+  check(ok, "catalogue au thème bleu nuit" .. (ok and "" or (" : " .. tostring(err))))
   c.online = false
 end
 

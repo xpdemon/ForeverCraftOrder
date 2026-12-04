@@ -1,36 +1,39 @@
 -- ForeverCraftOrder - Theme: the look of the addon's windows.
--- Light and sober (in the spirit of Polestar): off-white surfaces, near-black text, thin grey
--- lines, square flat controls, one warm accent. Nothing from the game's ornate frames.
+-- Night blue and sober, in the tones of the Polestar addon: deep navy surfaces, a darker
+-- header and side column, pale text, thin blue-grey lines, square flat controls, gold kept
+-- for the rare highlight. Nothing from the game's ornate frames.
 local ADDON, ns = ...
 
 local Theme = {}
 ns.Theme = Theme
 
 local C = {
-  bg      = { 0.965, 0.965, 0.955 },  -- window
-  surface = { 1, 1, 1 },              -- rows, inputs
-  alt     = { 0.935, 0.935, 0.925 },  -- every other row
-  line    = { 0.80, 0.80, 0.78 },     -- separators, borders
-  text    = { 0.11, 0.11, 0.11 },
-  muted   = { 0.47, 0.47, 0.46 },
-  accent  = { 0.85, 0.58, 0.12 },     -- warm gold, used sparingly
-  dark    = { 0.11, 0.11, 0.11 },     -- primary buttons, selected chips
+  bg      = { 0.090, 0.118, 0.196 },  -- window
+  side    = { 0.067, 0.086, 0.149 },  -- header band, side column
+  surface = { 0.118, 0.153, 0.247 },  -- rows, cards
+  alt     = { 0.102, 0.133, 0.216 },  -- every other row
+  input   = { 0.055, 0.071, 0.122 },  -- text boxes
+  select  = { 0.184, 0.247, 0.400 },  -- chosen chip, primary button, chosen line
+  line    = { 0.216, 0.267, 0.384 },  -- separators, borders
+  lineHi  = { 0.533, 0.620, 0.808 },  -- border of what is chosen or focused
+  text    = { 0.925, 0.937, 0.965 },
+  muted   = { 0.600, 0.643, 0.749 },
+  off     = { 0.420, 0.463, 0.565 },  -- hints in empty boxes
+  accent  = { 0.957, 0.769, 0.267 },  -- gold, sparingly
+  hover   = { 1, 1, 1 },              -- used at low alpha
 }
 Theme.C = C
 
 -- ---------------------------------------------------------------------------
--- fonts: the game's, recoloured, without the drop shadow (made for dark backgrounds)
+-- fonts: the game's, recoloured, with a soft shadow
 
-local function font(name, base, color, size)
+local function font(name, base, color)
   if type(CreateFont) ~= "function" then return base end
   local f = _G[name] or CreateFont(name)
   if _G[base] then f:SetFontObject(_G[base]) end
-  if size then
-    local path, _, flags = f:GetFont()
-    if path then f:SetFont(path, size, flags) end
-  end
   f:SetTextColor(color[1], color[2], color[3])
-  f:SetShadowOffset(0, 0)
+  f:SetShadowColor(0, 0, 0, 0.6)
+  f:SetShadowOffset(1, -1)
   return name
 end
 
@@ -39,33 +42,23 @@ Theme.F = {
   text   = font("FCO_FontText", "GameFontHighlight", C.text),
   small  = font("FCO_FontSmall", "GameFontHighlightSmall", C.text),
   muted  = font("FCO_FontMuted", "GameFontHighlightSmall", C.muted),
-  light  = font("FCO_FontLight", "GameFontHighlight", { 1, 1, 1 }),
-  lightSmall = font("FCO_FontLightSmall", "GameFontHighlightSmall", { 1, 1, 1 }),
-  off    = font("FCO_FontOff", "GameFontHighlightSmall", { 0.7, 0.7, 0.68 }),
+  mutedBig = font("FCO_FontMutedBig", "GameFontHighlight", C.muted),
+  off    = font("FCO_FontOff", "GameFontHighlightSmall", C.off),
+  gold   = font("FCO_FontGold", "GameFontNormal", C.accent),
 }
 
--- Colour codes made for the dark chat read badly on a light window: darker equivalents.
-local DARKER = {
-  ffffffff = "ff1c1c1c", ff40ff40 = "ff1f8a3a", ffffff00 = "ffa66f00", ff7fd4ff = "ff1f6fb8",
-  ffff8040 = "ffc0501a", ff888888 = "ff787876", ff666666 = "ff8a8a88", ffff80ff = "ffa03ca0",
-  ffffd100 = "ffa66f00", ff1eff00 = "ff1f8a1a", ff9d9d9d = "ff7a7a7a", ffa335ee = "ff8a2bd0",
-  ffff8000 = "ffc86400", ff0070dd = "ff0062c4",
-}
-local QUALITY = { [0] = "ff7a7a7a", "ff1c1c1c", "ff1f8a1a", "ff0062c4", "ff8a2bd0", "ffc86400", "ffb08a3a", "ff2a8fbf" }
-
--- An item quality's colour, readable on the light window.
+-- An item quality's colour (the game's own: made for dark backgrounds like this one).
+local QUALITY = { [0] = { 0.62, 0.62, 0.62 }, { 1, 1, 1 }, { 0.12, 1, 0 }, { 0, 0.44, 0.87 },
+  { 0.64, 0.21, 0.93 }, { 1, 0.5, 0 }, { 0.9, 0.8, 0.5 }, { 0, 0.8, 1 } }
 function Theme.quality(q)
-  local hex = QUALITY[q or 1] or QUALITY[1]
-  return tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, tonumber(hex:sub(7, 8), 16) / 255
+  local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
+  if c and c.r then return c.r, c.g, c.b end
+  c = QUALITY[q or 1] or QUALITY[1]
+  return c[1], c[2], c[3]
 end
 
-function Theme.ink(text)
-  if type(text) ~= "string" then return text end
-  text = text:gsub("|c(%x%x%x%x%x%x%x%x)", function(hex) return "|c" .. (DARKER[hex:lower()] or hex) end)
-  text = text:gsub("|cnIQ(%d):", function(q) return "|c" .. (QUALITY[tonumber(q)] or "ff1c1c1c") end)
-  text = text:gsub("|cn[^:|]*:", "|cff1c1c1c")
-  return text
-end
+-- Text with chat colour codes: they read well on this dark window as they are.
+function Theme.ink(text) return text end
 
 -- ---------------------------------------------------------------------------
 -- building blocks
@@ -96,7 +89,11 @@ local function paint(edges, color)
   for _, t in ipairs(edges) do t:SetColorTexture(color[1], color[2], color[3], 1) end
 end
 
--- A horizontal (or vertical, with w) line.
+local function showEdges(edges, shown)
+  for _, t in ipairs(edges) do t:SetShown(shown) end
+end
+
+-- A horizontal line (set its points).
 function Theme.line(parent, color)
   local t = parent:CreateTexture(nil, "ARTWORK")
   color = color or C.line
@@ -113,7 +110,9 @@ function Theme.text(parent, fontName, justify)
   return fs
 end
 
--- A window: light surface, thin edge, title on the left, a plain × to close.
+local HEADER_H = 40
+
+-- A window: navy, a darker header band with the addon's icon and title, a plain × to close.
 function Theme.window(name, w, h, strata)
   local f = CreateFrame("Frame", name, UIParent)
   f:SetSize(w, h)
@@ -124,18 +123,29 @@ function Theme.window(name, w, h, strata)
   f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", f.StartMoving)
   f:SetScript("OnDragStop", f.StopMovingOrSizing)
-  Theme.fill(f, C.bg, 0.98)
+  Theme.fill(f, C.bg, 0.97)
+  local head = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+  head:SetPoint("TOPLEFT"); head:SetPoint("TOPRIGHT")
+  head:SetHeight(HEADER_H)
+  head:SetColorTexture(C.side[1], C.side[2], C.side[3], 1)
+  local headLine = Theme.line(f)
+  headLine:SetPoint("TOPLEFT", 0, -HEADER_H); headLine:SetPoint("TOPRIGHT", 0, -HEADER_H)
   Theme.border(f, C.line)
+
+  local icon = f:CreateTexture(nil, "ARTWORK")
+  icon:SetSize(22, 22)
+  icon:SetPoint("TOPLEFT", 14, -9)
+  icon:SetTexture("Interface\Icons\Trade_BlackSmithing")
   f.title = Theme.text(f, Theme.F.title)
-  f.title:SetPoint("TOPLEFT", 18, -15)
+  f.title:SetPoint("LEFT", icon, "RIGHT", 10, 0)
 
   local close = CreateFrame("Button", nil, f)
   close:SetSize(28, 28)
-  close:SetPoint("TOPRIGHT", -8, -8)
-  local x = Theme.text(close, Theme.F.title, "CENTER")
+  close:SetPoint("TOPRIGHT", -6, -6)
+  local x = Theme.text(close, Theme.F.mutedBig, "CENTER")
   x:SetPoint("CENTER", 0, 1)
   x:SetText("×")
-  Theme.fill(close, C.dark, 0.08, "HIGHLIGHT")
+  Theme.fill(close, C.hover, 0.08, "HIGHLIGHT")
   close:SetScript("OnClick", function() f:Hide() end)
   f.close = close
 
@@ -143,16 +153,17 @@ function Theme.window(name, w, h, strata)
   if name then table.insert(UISpecialFrames, name) end
   return f
 end
+Theme.HEADER_H = HEADER_H
 
--- Square flat buttons. kind: "primary" (dark, white text) or "secondary" (outlined).
+-- Square flat buttons. kind: "primary" (filled blue) or "secondary" (outlined).
 function Theme.button(parent, w, text, kind)
   local b = CreateFrame("Button", nil, parent)
   b:SetSize(w, 24)
   local primary = kind == "primary"
-  b.bg = Theme.fill(b, primary and C.dark or C.surface, 1)
-  b.edges = Theme.border(b, primary and C.dark or C.text)
-  Theme.fill(b, primary and { 1, 1, 1 } or C.dark, primary and 0.14 or 0.06, "HIGHLIGHT")
-  local fs = Theme.text(b, primary and Theme.F.lightSmall or Theme.F.small, "CENTER")
+  b.bg = Theme.fill(b, primary and C.select or C.input, primary and 1 or 0.6)
+  b.edges = Theme.border(b, primary and C.lineHi or C.line)
+  Theme.fill(b, C.hover, 0.08, "HIGHLIGHT")
+  local fs = Theme.text(b, Theme.F.small, "CENTER")
   fs:SetPoint("CENTER", 0, 0)
   b:SetFontString(fs)
   b:SetScript("OnDisable", function(self) self:SetAlpha(0.4) end)
@@ -161,13 +172,13 @@ function Theme.button(parent, w, text, kind)
   return b
 end
 
--- Chips: a choice among a few (or an on/off switch). On: dark; off: outlined.
+-- Chips: a choice among a few (or an on/off switch). On: filled, light edge; off: outlined.
 function Theme.chip(parent, onClick)
   local c = CreateFrame("Button", nil, parent)
   c:SetHeight(22)
-  c.bg = Theme.fill(c, C.surface, 1)
+  c.bg = Theme.fill(c, C.input, 0.6)
   c.edges = Theme.border(c, C.line)
-  Theme.fill(c, C.dark, 0.06, "HIGHLIGHT")
+  Theme.fill(c, C.hover, 0.06, "HIGHLIGHT")
   c.label = Theme.text(c, Theme.F.small, "CENTER")
   c.label:SetPoint("CENTER", 0, 0)
   c:SetScript("OnClick", onClick)
@@ -176,36 +187,36 @@ end
 
 function Theme.setChip(c, text, on)
   c.label:SetText(text)
-  c.label:SetFontObject(on and Theme.F.lightSmall or Theme.F.small)
-  c.bg:SetColorTexture(on and C.dark[1] or 1, on and C.dark[2] or 1, on and C.dark[3] or 1, 1)
-  paint(c.edges, on and C.dark or C.line)
+  c.label:SetFontObject(on and Theme.F.small or Theme.F.muted)
+  local bg = on and C.select or C.input
+  c.bg:SetColorTexture(bg[1], bg[2], bg[3], on and 1 or 0.6)
+  paint(c.edges, on and C.lineHi or C.line)
   c:SetWidth(math.floor((c.label:GetStringWidth() or 60) + 22))
   c.on = on
 end
 
--- Tabs: text, dark when open, with a gold line under it.
+-- Tabs: the open one is a framed box, the others plain muted text.
 function Theme.tab(parent, onClick)
   local b = CreateFrame("Button", nil, parent)
-  b:SetHeight(30)
+  b:SetHeight(28)
+  b.bg = Theme.fill(b, C.surface, 1)
+  b.edges = Theme.border(b, C.lineHi)
   b.label = Theme.text(b, Theme.F.text, "CENTER")
-  b.label:SetPoint("CENTER", 0, 1)
-  b.line = b:CreateTexture(nil, "ARTWORK")
-  b.line:SetPoint("BOTTOMLEFT"); b.line:SetPoint("BOTTOMRIGHT")
-  b.line:SetHeight(2)
-  b.line:SetColorTexture(C.accent[1], C.accent[2], C.accent[3], 1)
-  Theme.fill(b, C.dark, 0.04, "HIGHLIGHT")
+  b.label:SetPoint("CENTER", 0, 0)
+  Theme.fill(b, C.hover, 0.05, "HIGHLIGHT")
   b:SetScript("OnClick", onClick)
   return b
 end
 
 function Theme.setTab(b, text, count, open)
-  b.label:SetText(text .. (count and ("  |cff8a8a88" .. count .. "|r") or ""))
-  b.label:SetFontObject(open and Theme.F.text or Theme.F.muted)
-  b.line:SetShown(open)
-  b:SetWidth(math.floor((b.label:GetStringWidth() or 100) + 26))
+  b.label:SetText(text .. (count and ("  |cff8a93ad" .. count .. "|r") or ""))
+  b.label:SetFontObject(open and Theme.F.text or Theme.F.mutedBig)
+  b.bg:SetShown(open)
+  showEdges(b.edges, open)
+  b:SetWidth(math.floor((b.label:GetStringWidth() or 100) + 28))
 end
 
--- A text box: white, thin edge, darker while typing; hint shown while empty.
+-- A text box: darker than the window, thin edge, lighter while typing; hint while empty.
 function Theme.input(parent, w, numeric)
   local e = CreateFrame("EditBox", nil, parent)
   e:SetSize(w, 24)
@@ -214,12 +225,12 @@ function Theme.input(parent, w, numeric)
   e:SetFontObject(Theme.F.text)
   e:SetTextInsets(7, 7, 0, 0)
   if numeric then e:SetNumeric(true) end
-  Theme.fill(e, C.surface, 1)
+  Theme.fill(e, C.input, 1)
   local edges = Theme.border(e, C.line)
   e.hint = Theme.text(e, Theme.F.off)
   e.hint:SetPoint("LEFT", 8, 0)
   local function showHint(self) self.hint:SetShown(self:GetText() == "" and not self:HasFocus()) end
-  e:SetScript("OnEditFocusGained", function(self) paint(edges, C.text); showHint(self) end)
+  e:SetScript("OnEditFocusGained", function(self) paint(edges, C.lineHi); showHint(self) end)
   e:SetScript("OnEditFocusLost", function(self) paint(edges, C.line); showHint(self) end)
   e:HookScript("OnTextChanged", showHint)
   e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
@@ -239,11 +250,11 @@ function Theme.scroll(parent)
   bar:SetPoint("BOTTOMLEFT", s, "BOTTOMRIGHT", 4, 0)
   bar:SetOrientation("VERTICAL")
   bar:EnableMouse(true)
-  Theme.fill(bar, C.line, 0.5)
+  Theme.fill(bar, C.input, 1)
   bar:SetThumbTexture("Interface\\Buttons\\WHITE8x8")
   local thumb = bar:GetThumbTexture()
   if thumb then
-    thumb:SetVertexColor(C.muted[1], C.muted[2], C.muted[3], 1)
+    thumb:SetVertexColor(C.line[1] + 0.15, C.line[2] + 0.15, C.line[3] + 0.15, 1)
     thumb:SetSize(6, 40)
   end
   bar:SetMinMaxValues(0, 0)

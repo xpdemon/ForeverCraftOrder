@@ -12,7 +12,7 @@ local T = function(...) return ns.T(...) end
 local W, H, ROW_H = 660, 540, 48
 local frame, scroll, content, emptyText, statusText, title, optionsButton
 local TABS = { "board", "mine", "jobs" }
-local LIST_TOP = { board = -120, mine = -244, jobs = -86 }
+local LIST_TOP = { board = -126, mine = -252, jobs = -92 }
 local MAX_REAGENTS = 8
 local tabButtons, rows, form = {}, {}, {}
 local current = "board"
@@ -358,8 +358,8 @@ end
 local function buildForm()
   -- labels above their fields, one line per question
   local p = CreateFrame("Frame", nil, frame)
-  p:SetPoint("TOPLEFT", 18, -90)
-  p:SetPoint("TOPRIGHT", -18, -90)
+  p:SetPoint("TOPLEFT", 18, -96)
+  p:SetPoint("TOPRIGHT", -18, -96)
   p:SetHeight(140)
   form.panel = p
   local function fieldLabel(x)
@@ -466,8 +466,8 @@ local function buildForm()
   form.toAddon = Th.chip(p, clicked(function() ns.Chat.setTarget("addon") end))
 
   form.line = Th.line(frame)
-  form.line:SetPoint("TOPLEFT", 16, -236)
-  form.line:SetPoint("TOPRIGHT", -16, -236)
+  form.line:SetPoint("TOPLEFT", 16, -244)
+  form.line:SetPoint("TOPRIGHT", -16, -244)
 
   -- shift-click on an item or an enchant while our box has the focus puts its link there
   local function onInsert(text)
@@ -490,24 +490,24 @@ local function build()
   title = frame.title
 
   optionsButton = Th.button(frame, 84, nil, "secondary")
-  optionsButton:SetPoint("TOPRIGHT", -42, -10)
+  optionsButton:SetPoint("TOPRIGHT", -40, -8)
   optionsButton:SetScript("OnClick", clicked(function() ns.Options.open() end))
 
   local prev
   for _, t in ipairs(TABS) do
     local b = Th.tab(frame, clicked(function() current = t; UI.refresh() end))
-    if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", 12, -44) end
+    if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", 14, -50) end
     tabButtons[t] = b
     prev = b
   end
   local sep = Th.line(frame)
-  sep:SetPoint("TOPLEFT", 12, -74)
-  sep:SetPoint("TOPRIGHT", -12, -74)
+  sep:SetPoint("TOPLEFT", 12, -78)
+  sep:SetPoint("TOPRIGHT", -12, -78)
 
   -- board: filter and sync
   form.board = CreateFrame("Frame", nil, frame)
-  form.board:SetPoint("TOPLEFT", 18, -86)
-  form.board:SetPoint("TOPRIGHT", -18, -86)
+  form.board:SetPoint("TOPLEFT", 18, -92)
+  form.board:SetPoint("TOPRIGHT", -18, -92)
   form.board:SetHeight(24)
   form.only = Th.chip(form.board, clicked(function()
     ns.db.settings.onlyCraftable = not ns.db.settings.onlyCraftable
