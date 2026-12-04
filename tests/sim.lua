@@ -334,6 +334,26 @@ do
   check(Chat.parse("Cherche " .. old .. " <FCO:ab12:1:3:0>") == nil, "mode de compos inconnu refusé")
   check(Chat.parse("Cherche artisan <FCO:ab12:1:0:0>") == nil, "ligne sans objet ignorée")
   check(Chat.parse("Bonjour tout le monde") == nil, "ligne ordinaire ignorée")
+  check(line:find("^Cherche artisan : ") and line:find(" x2, compos fournies, pourboire 5 po <FCO:k3p9:2:1:5>$"), "message par défaut inchangé")
+
+  -- the player's own wording
+  c.ns.db.settings.lineTemplate = "WTB craft {objet} {qte} - {compos} - tip {pourboire} !"
+  line = Chat.line(o)
+  check(line == "WTB craft " .. itemLink(2000) .. " x2 - compos fournies - tip 5 po ! <FCO:k3p9:2:1:5>", "message personnalisé, code ajouté à la fin")
+  p = Chat.parse(line)
+  check(p and p.id == "k3p9" and p.itemID == 2000 and p.qty == 2, "message personnalisé relu par l'addon")
+  c.ns.db.settings.lineTemplate = "LF {item}{qty}, {mats}, {tip}"
+  check(Chat.line(o):find("^LF |c") ~= nil, "noms anglais des champs acceptés")
+  local t, err = Chat.cleanTemplate("Cherche un artisan svp")
+  check(t == nil and err == "O_TPL_NEED_ITEM", "sans {objet} : refusé")
+  c.ns.db.settings.lineTemplate = "Cherche un artisan svp"
+  check(Chat.line(o):find("^Cherche artisan : ") ~= nil, "message sans {objet} : le message par défaut est utilisé")
+  t = Chat.cleanTemplate("{objet} |cffff0000rouge|r <FCO:zz99:1:0:0> |Hitem:1|h[x]|h")
+  check(t and not t:find("|", 1, true) and not t:find("<FCO", 1, true), "codes et faux tag retirés du message")
+  c.ns.db.settings.lineTemplate = "{objet} " .. string.rep("a", 140)
+  local long = { id = "k3p9", itemID = 2000, link = itemLink(2000) .. string.rep("b", 120), qty = 2, mats = 1, tip = 5 }
+  check(#Chat.line(long) <= 255 and Chat.line(long):find("^Cherche artisan") ~= nil, "message trop long : le message par défaut est utilisé")
+  c.ns.db.settings.lineTemplate = nil
   c.online = false
 end
 

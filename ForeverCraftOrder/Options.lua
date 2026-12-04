@@ -81,8 +81,43 @@ function Options.refresh()
   w.sound:SetChecked(s.sound)
   w.minimap.label:SetText(T("O_MINIMAP"))
   w.minimap:SetChecked(not s.minimapHide)
+
+  w.tplLabel:SetText(T("O_TPL"))
+  if not w.tpl:HasFocus() then w.tpl:SetText(s.lineTemplate or T("LINE_TPL")) end
+  w.tplSave:SetText(T("O_TPL_SAVE"))
+  w.tplDefault:SetText(T("O_TPL_DEFAULT"))
+  w.tplHelp:SetText(T("O_TPL_HELP"))
+  Options.preview()
   w.expire:SetText(T("O_EXPIRE", s.expireMinutes))
   w.note:SetText(T("O_NOTE"))
+end
+
+-- The line as it would be posted, for an example order.
+local SAMPLE = { id = "ab12", itemID = 2840, qty = 4, mats = 1, tip = 5 }
+function Options.preview(text)
+  if not w.tplPreview then return end
+  local tpl, err = ns.Chat.cleanTemplate(text or w.tpl:GetText())
+  if err then
+    w.tplPreview:SetText("|cffff8040" .. T(err) .. "|r")
+    return
+  end
+  local o = {}
+  for k, v in pairs(SAMPLE) do o[k] = v end
+  o.link = ns.itemLink(o.itemID) or "[Barre de cuivre]"
+  local line = ns.Chat.fill(tpl or T("LINE_TPL"), o) .. " " .. ns.Chat.tag(o)
+  w.tplPreview:SetText(T("O_TPL_PREVIEW", line))
+end
+
+-- Keeps the typed message (or says why it cannot be used).
+local function saveTemplate()
+  local text = w.tpl:GetText()
+  local tpl, err = ns.Chat.cleanTemplate(text)
+  if err then ns.say(T(err)); return end
+  -- the default wording typed back (or nothing): no custom message
+  if tpl == nil or tpl == T("LINE_TPL") then tpl = nil end
+  ns.db.settings.lineTemplate = tpl
+  w.tpl:ClearFocus()
+  ns.say(T("O_TPL_SAVED"))
 end
 
 local function build(parent)
@@ -162,8 +197,35 @@ local function build(parent)
   end)
   w.expire:SetPoint("TOPLEFT", 26, -356)
 
+  -- the posted message
+  w.tplLabel = label(panel, "GameFontNormal")
+  w.tplLabel:SetPoint("TOPLEFT", 16, -394)
+  w.tpl = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+  w.tpl:SetSize(370, 20)
+  w.tpl:SetPoint("TOPLEFT", 30, -414)
+  w.tpl:SetAutoFocus(false)
+  w.tpl:SetMaxLetters(ns.Chat.MAX_TEMPLATE)
+  w.tpl:SetScript("OnTextChanged", function(self) Options.preview(self:GetText()) end)
+  w.tpl:SetScript("OnEnterPressed", function() saveTemplate(); Options.refresh() end)
+  w.tpl:SetScript("OnEscapePressed", function(self) self:ClearFocus(); Options.refresh() end)
+  w.tplSave = button(panel, 90, saveTemplate)
+  w.tplSave:SetPoint("LEFT", w.tpl, "RIGHT", 8, 0)
+  w.tplDefault = button(panel, 90, function()
+    s.lineTemplate = nil
+    w.tpl:ClearFocus()
+  end)
+  w.tplDefault:SetPoint("LEFT", w.tplSave, "RIGHT", 6, 0)
+  w.tplPreview = label(panel, "GameFontHighlightSmall")
+  w.tplPreview:SetPoint("TOPLEFT", 26, -440)
+  w.tplPreview:SetWidth(560)
+  w.tplPreview:SetWordWrap(true)
+  w.tplHelp = label(panel, "GameFontDisableSmall")
+  w.tplHelp:SetPoint("TOPLEFT", 26, -472)
+  w.tplHelp:SetWidth(560)
+  w.tplHelp:SetWordWrap(true)
+
   w.note = label(panel, "GameFontDisableSmall")
-  w.note:SetPoint("TOPLEFT", 16, -398)
+  w.note:SetPoint("TOPLEFT", 16, -514)
   w.note:SetWidth(560)
   w.note:SetWordWrap(true)
 end
@@ -180,7 +242,7 @@ ns.onReady(function()
   end
   -- no game options panel: a window of our own
   standalone = CreateFrame("Frame", "ForeverCraftOrderOptionsWindow", UIParent, "BasicFrameTemplateWithInset")
-  standalone:SetSize(620, 480)
+  standalone:SetSize(620, 600)
   standalone:SetPoint("CENTER")
   standalone:SetFrameStrata("DIALOG")
   standalone:SetMovable(true)

@@ -25,10 +25,49 @@ function Chat.tag(o)
   return ("<FCO:%s:%d:%d:%d>"):format(o.id, o.qty, o.mats, o.tip)
 end
 
+-- The line's wording can be the player's own (options): a template with {fields}, French or
+-- English names. Only {objet}/{item} is required (the link the addon reads); the tag is
+-- always added at the end, and the player's text may not hold escape codes or a tag.
+local FIELDS = { objet = "item", item = "item", qte = "qty", qty = "qty",
+  compos = "mats", mats = "mats", pourboire = "tip", tip = "tip" }
+local MAX_LINE = 255
+Chat.MAX_TEMPLATE = 150
+
+-- A template typed by the player, cleaned: the text to keep (nil = the default wording),
+-- or nil and the reason it cannot be used.
+function Chat.cleanTemplate(t)
+  t = ns.str(t)
+  if not t then return nil end
+  t = t:gsub("|", ""):gsub("<[Ff][Cc][Oo][^>]*>?", ""):gsub("%s+", " "):match("^%s*(.-)%s*$")
+  if t == "" then return nil end
+  if #t > Chat.MAX_TEMPLATE then t = t:sub(1, Chat.MAX_TEMPLATE) end
+  for name in t:gmatch("{(%a+)}") do
+    if FIELDS[name:lower()] == "item" then return t end
+  end
+  return nil, "O_TPL_NEED_ITEM"
+end
+
+function Chat.fill(template, o)
+  local values = {
+    item = ns.craftLink(o) or "?",
+    qty = o.qty > 1 and (" x" .. o.qty) or "",
+    mats = ns.matsText(o.mats, o),
+    tip = o.tip > 0 and ns.T("GOLD", o.tip) or ns.T("NONE"),
+  }
+  local line = template:gsub("{(%a+)}", function(name)
+    local f = FIELDS[name:lower()]
+    return f and values[f] or nil
+  end)
+  return (line:gsub("  +", " "))
+end
+
 function Chat.line(o)
-  local qty = o.qty > 1 and (" x" .. o.qty) or ""
-  local tip = o.tip > 0 and ns.T("GOLD", o.tip) or ns.T("NONE")
-  return ns.T("LINE", ns.craftLink(o) or "?", qty, ns.matsText(o.mats, o), tip, Chat.tag(o))
+  local custom = Chat.cleanTemplate(ns.db.settings.lineTemplate)
+  local line = custom and (Chat.fill(custom, o) .. " " .. Chat.tag(o))
+  if not line or #line > MAX_LINE then
+    line = Chat.fill(ns.T("LINE_TPL"), o) .. " " .. Chat.tag(o)
+  end
+  return line
 end
 
 -- The order a chat line carries, or nil.

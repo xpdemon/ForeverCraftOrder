@@ -28,6 +28,11 @@ fonte du Minage), avec une recherche par nom. Un clic met l'objet ou l'enchantem
 pas besoin de l'avoir sur soi ni d'en voir un lien. Les noms et icônes viennent du jeu, dans sa langue
 (ceux des objets arrivent du serveur au fil de l'affichage).
 
+**Message de publication** (options) : le texte de l'annonce est personnalisable, par exemple
+`WTB craft {objet}{qte} - {compos} - tip {pourboire}`. Seul `{objet}` est obligatoire (c'est le lien que
+l'addon lit) ; le code `<FCO:...>` est toujours ajouté à la fin. Noms anglais acceptés (`{item}`, `{qty}`,
+`{mats}`, `{tip}`). Un message sans `{objet}`, ou trop long pour le chat, est remplacé par celui par défaut.
+
 **Composants** : le formulaire montre les composants de la recette choisie (tirés du catalogue). Un clic
 sur chacun dit si tu le fournis ou si l'artisan l'apporte ; « Sans compos » et « Compos fournies »
 décochent ou cochent tout. L'artisan voit « compos fournies : 1 sur 3 » et, au survol de la commande, la
