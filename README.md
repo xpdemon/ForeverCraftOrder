@@ -138,7 +138,10 @@ Il faut **deux personnages sur deux comptes** (ou un ami), les deux avec l'addon
 - Aucune garantie sur l'échange : rien n'empêche un joueur de ne pas payer ou de garder les compos.
   Le courrier en contre-remboursement limite le risque.
 - Seuls les joueurs **connectés et dans le même canal** voient une publication en direct ; la synchro
-  et la republication compensent en partie.
+  et la republication compensent en partie. À la connexion, l'addon demande les commandes en cours à
+  5 utilisateurs de l'addon connectés (il passe au suivant si l'un est absent) ; chacun lui présente
+  aussi quelques autres utilisateurs. Un tout nouveau joueur doit d'abord croiser une commande ou un
+  utilisateur de l'addon : le jeu ne donne pas accès aux messages arrivés avant la connexion.
 - Canal de l'addon : le premier joueur qui le crée en est le propriétaire et pourrait y mettre un mot de
   passe ou bannir des joueurs (l'addon le détecte ; il faut alors changer de nom). D'après les notes de
   l'addon LayerSwap, le jeu a déjà bloqué des comptes sur un canal personnalisé où passaient des messages

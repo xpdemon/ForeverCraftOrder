@@ -448,6 +448,50 @@ do
   advance(0.5)
 end
 
+section("Synchronisation : joueurs absents et nouveaux contacts")
+do
+  local o = alice.ns.Orders.create(2000, itemLink(2000), 2, 0, 5)
+  advance(0.1); pressEnter(alice)
+  -- the five peers Eve saw last are offline now; Bob, seen before them, is online
+  local peers = { [bob.full] = W.server - 7200 }
+  local gone = {}
+  for i = 1, 5 do
+    gone[i] = newClient("Absent" .. i, { noTrade = true })
+    gone[i].online = false
+    peers[gone[i].full] = W.server - 60 * i
+  end
+  local eve = newClient("Eve", { db = { peers = peers } })
+  advance(25)
+  local s = onlyOrder(eve)
+  check(s and s.owner == alice.full and s.via == "sync", "5 contacts hors ligne : Eve passe au suivant et reçoit la commande via Bob")
+  check((eve.hiddenSystem or 0) >= 5,"les « joueur introuvable » de la synchro restent cachés")
+
+  -- Finn knows only Gus, who has seen no order but knows Bob: Gus names him, Finn asks Bob
+  local gus = newClient("Gus", { noTrade = true, db = { peers = { [bob.full] = W.server - 300 } } })
+  local finn = newClient("Finn", { db = { peers = { [gus.full] = W.server - 100 } } })
+  advance(25)
+  s = onlyOrder(finn)
+  check(s and s.owner == alice.full, "Finn ne connaît que Gus : Gus lui présente Bob, qui relaie la commande")
+  check(finn.ns.db.peers[bob.full] ~= nil, "Bob entre dans les contacts de Finn")
+  check(finn.ns.db.peers[gus.full] ~= nil and not finn.ns.db.peers[finn.full], "Finn ne s'ajoute pas lui-même")
+
+  -- a list nobody asked for is ignored, and so is a name seen too long ago
+  finn.ns.Comm.dispatch("Inconnu-Realm", "P:Faux-Realm:" .. W.server)
+  check(not finn.ns.db.peers["Faux-Realm"], "une liste de contacts non demandée est ignorée")
+  local g = gus.ns.Orders.gossip("Personne-Realm")
+  local names = 0
+  for _ in (g or ""):gmatch(":[^:]+:%d+") do names = names + 1 end
+  check(g and g:sub(1, 2) == "P:" and #g <= 200 and names >= 1 and names <= 4 and not g:find("Personne", 1, true),
+    "la liste envoyée tient dans un message (4 noms au plus, sans le demandeur)")
+  gus.ns.db.peers["Vieux-Realm"] = W.server - 8 * 86400
+  g = gus.ns.Orders.gossip("Personne-Realm")
+  check(g and not g:find("Vieux", 1, true), "un contact trop ancien n'est pas transmis")
+
+  for _, c in ipairs({ eve, gus, finn }) do c.online = false end
+  alice.ns.Orders.cancel(o.id)
+  advance(0.5)
+end
+
 section("Propriétaire hors ligne, ou sans l'addon")
 do
   local zed = newClient("Zed")

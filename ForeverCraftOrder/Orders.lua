@@ -31,6 +31,8 @@ local ACCEPT_WAIT = 15        -- seconds before an unanswered accept is given up
 local SYNC_PEERS = 5          -- peers asked at login
 local SYNC_SHARE = 15         -- orders sent back to one sync request
 local SYNC_REPLY_GAP = 120    -- seconds between two answers to the same peer
+local SYNC_WINDOW = 30        -- seconds during which an offline peer is replaced by the next one
+local GOSSIP_PEERS = 4        -- other addon users named in a sync answer
 local PEER_KEEP = 7 * 86400
 local ACCEPTED_KEEP = 2 * 86400
 local VERIFY_EVERY = 60       -- seconds between two passes over the board
@@ -39,6 +41,7 @@ local VERIFY_MAX = 10         -- questions per pass
 
 local pendingAccept = {}      -- [key] = token of the running timer
 local lastSyncReply = {}
+local syncRun                 -- the running sync: { asked = { [name] = "waiting"|"offline" }, live, ends }
 local lastCraftableNotice = 0
 local lastVerify
 
@@ -344,6 +347,8 @@ end)
 
 -- ---------------------------------------------------------------------------
 -- Sync: a player who logs in asks a few peers for the orders they know.
+-- A peer found offline is replaced by the next one, and every answer also names a few
+-- other addon users (P), so a newcomer who knows a single peer soon knows several.
 
 function Orders.shareable(asker)
   local list = {}
@@ -366,7 +371,73 @@ ns.Comm.register("S", function(sender)
     ns.Comm.send(sender, ("O:%s:%s:%s:%d:%d:%d:%d:%d"):format(
       o.id, o.owner, what, o.qty, o.mats, o.tip, o.postedAt, o.provided or 0))
   end
+  local gossip = Orders.gossip(sender)
+  if gossip then ns.Comm.send(sender, gossip) end
   if ns.Crafters then ns.Crafters.sendTo(sender) end
+end)
+
+-- "P:<name>:<seen at>:..." the addon users we saw most recently, the asker left out.
+function Orders.gossip(asker)
+  local now, list = ns.now(), {}
+  for name, t in pairs(ns.db.peers) do
+    if name ~= asker and name ~= ns.me() and now - t <= PEER_KEEP then list[#list + 1] = { name = name, t = t } end
+  end
+  if #list == 0 then return nil end
+  table.sort(list, function(a, b) return a.t > b.t end)
+  local msg = "P"
+  for i = 1, math.min(#list, GOSSIP_PEERS) do
+    local part = (":%s:%d"):format(list[i].name, list[i].t)
+    if #msg + #part > 200 then break end
+    msg = msg .. part
+  end
+  return msg ~= "P" and msg or nil
+end
+
+local function validName(n)
+  return type(n) == "string" and #n >= 2 and #n <= 48 and not n:find("[%c|<>]")
+end
+
+-- Only from a peer our sync asked, once: nobody else can fill our list.
+ns.Comm.register("P", function(sender, f)
+  if not (syncRun and syncRun.asked[sender]) or syncRun.gossip[sender] then return end
+  syncRun.gossip[sender] = true
+  local now = ns.now()
+  for i = 2, math.min(#f - 1, 1 + 2 * GOSSIP_PEERS), 2 do
+    local name, t = ns.normName(f[i]), tonumber(f[i + 1])
+    if validName(name) and t and name ~= ns.me() and name ~= sender then
+      t = math.min(t, now)
+      if now - t <= PEER_KEEP and (ns.db.peers[name] or 0) < t then ns.db.peers[name] = t end
+    end
+  end
+  Orders.askMore()
+end)
+
+-- Asks the most recent peers not asked yet, until SYNC_PEERS of them may be answering.
+function Orders.askMore()
+  local run = syncRun
+  if not run or GetTime() > run.ends then return 0 end
+  local list = {}
+  for name, t in pairs(ns.db.peers) do
+    if name ~= ns.me() and not run.asked[name] then list[#list + 1] = { name = name, t = t } end
+  end
+  table.sort(list, function(a, b) return a.t > b.t end)
+  local n = 0
+  for i = 1, #list do
+    if run.live >= SYNC_PEERS then break end
+    run.asked[list[i].name] = "waiting"
+    run.live, n = run.live + 1, n + 1
+    ns.Comm.send(list[i].name, "S")
+  end
+  return n
+end
+
+ns.Comm.onOffline(function(name)
+  local run = syncRun
+  if run and run.asked[name] == "waiting" then
+    run.asked[name] = "offline"
+    run.live = run.live - 1
+    Orders.askMore()
+  end
 end)
 
 ns.Comm.register("O", function(sender, f)
@@ -384,13 +455,8 @@ ns.Comm.register("O", function(sender, f)
 end)
 
 function Orders.requestSync(manual)
-  local peers = {}
-  for name, t in pairs(ns.db.peers) do
-    if name ~= ns.me() then peers[#peers + 1] = { name = name, t = t } end
-  end
-  table.sort(peers, function(a, b) return a.t > b.t end)
-  local n = math.min(#peers, SYNC_PEERS)
-  for i = 1, n do ns.Comm.send(peers[i].name, "S") end
+  syncRun = { asked = {}, gossip = {}, live = 0, ends = GetTime() + SYNC_WINDOW }
+  local n = Orders.askMore()
   if manual then
     ns.say(n > 0 and ns.T("SYNC_ASKED", n) or ns.T("SYNC_NONE"))
   end
