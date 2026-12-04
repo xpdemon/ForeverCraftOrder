@@ -2,17 +2,17 @@
 --   board  other players' open orders (accept, whisper)
 --   mine   the order form and this character's orders
 --   jobs   orders this character accepted
--- Every text is set in UI.refresh, so a language change shows at once.
+-- Every text is set in UI.refresh, so a language change shows at once. Look: Theme.lua.
 local ADDON, ns = ...
 
 local UI = {}
 ns.UI = UI
 
 local T = function(...) return ns.T(...) end
-local W, H, ROW_H = 640, 500, 44
+local W, H, ROW_H = 660, 540, 48
 local frame, scroll, content, emptyText, statusText, title, optionsButton
 local TABS = { "board", "mine", "jobs" }
-local LIST_TOP = { board = -96, mine = -204, jobs = -66 }
+local LIST_TOP = { board = -120, mine = -244, jobs = -86 }
 local MAX_REAGENTS = 8
 local tabButtons, rows, form = {}, {}, {}
 local current = "board"
@@ -20,6 +20,8 @@ local matsMode = 0
 local provided = 0          -- reagents the buyer gives, bit i-1 for reagent i (see ns.reagents)
 local formKey               -- the recipe in the form, to start its reagents afresh when it changes
 local requested = {}
+local Th = ns.Theme
+local ink = function(s) return ns.Theme.ink(s) end
 
 -- ---------------------------------------------------------------------------
 -- helpers
@@ -80,127 +82,9 @@ local function clicked(fn)
   end
 end
 
--- A 1-pixel frame around f.
-local function addBorder(f, r, g, b, a)
-  local function edge()
-    local t = f:CreateTexture(nil, "BORDER")
-    t:SetColorTexture(r, g, b, a)
-    return t
-  end
-  local top, bottom, left, right = edge(), edge(), edge(), edge()
-  top:SetPoint("TOPLEFT"); top:SetPoint("TOPRIGHT"); top:SetHeight(1)
-  bottom:SetPoint("BOTTOMLEFT"); bottom:SetPoint("BOTTOMRIGHT"); bottom:SetHeight(1)
-  left:SetPoint("TOPLEFT"); left:SetPoint("BOTTOMLEFT"); left:SetWidth(1)
-  right:SetPoint("TOPRIGHT"); right:SetPoint("BOTTOMRIGHT"); right:SetWidth(1)
-end
 
--- Flat buttons: dark with a thin gold edge, or gold for the main action.
-local STYLES = {
-  normal  = { bg = { 0.10, 0.10, 0.10, 0.92 }, edge = { 0.55, 0.45, 0.20, 0.9 }, font = "GameFontNormal" },
-  primary = { bg = { 0.42, 0.28, 0.02, 0.95 }, edge = { 1, 0.82, 0, 0.9 }, font = "GameFontHighlight" },
-}
-
-local function makeButton(parent, w, text, style)
-  local s = STYLES[style or "normal"]
-  local b = CreateFrame("Button", nil, parent)
-  b:SetSize(w, 22)
-  local bg = b:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  bg:SetColorTexture(s.bg[1], s.bg[2], s.bg[3], s.bg[4])
-  addBorder(b, s.edge[1], s.edge[2], s.edge[3], s.edge[4])
-  local hl = b:CreateTexture(nil, "HIGHLIGHT")
-  hl:SetAllPoints()
-  hl:SetColorTexture(1, 1, 1, 0.12)
-  local fs = b:CreateFontString(nil, "OVERLAY", s.font)
-  fs:SetPoint("CENTER", 0, 0)
-  b:SetFontString(fs)
-  b:SetNormalFontObject(s.font)
-  b:SetHighlightFontObject("GameFontHighlight")
-  b:SetDisabledFontObject("GameFontDisable")
-  b:SetScript("OnDisable", function(self) self:SetAlpha(0.55) end)
-  b:SetScript("OnEnable", function(self) self:SetAlpha(1) end)
-  b:SetText(text or "")
-  return b
-end
-
--- A dark panel with a thin edge, behind a group of controls.
-local function makeCard(parent)
-  local c = CreateFrame("Frame", nil, parent)
-  local bg = c:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  bg:SetColorTexture(0, 0, 0, 0.35)
-  addBorder(c, 1, 1, 1, 0.10)
-  return c
-end
-
--- Tabs: text with a gold line under the open one.
-local function makeTab(parent, onClick)
-  local b = CreateFrame("Button", nil, parent)
-  b:SetHeight(26)
-  b.sel = b:CreateTexture(nil, "BACKGROUND")
-  b.sel:SetAllPoints()
-  b.sel:SetColorTexture(1, 0.82, 0, 0.10)
-  b.line = b:CreateTexture(nil, "ARTWORK")
-  b.line:SetPoint("BOTTOMLEFT"); b.line:SetPoint("BOTTOMRIGHT")
-  b.line:SetHeight(2)
-  b.line:SetColorTexture(1, 0.82, 0, 1)
-  local hl = b:CreateTexture(nil, "HIGHLIGHT")
-  hl:SetAllPoints()
-  hl:SetColorTexture(1, 1, 1, 0.06)
-  b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  b.label:SetPoint("CENTER", 0, 1)
-  b:SetScript("OnClick", clicked(onClick))
-  return b
-end
-
-local function setTab(b, text, count, open)
-  b.label:SetText(text .. "  " .. (count > 0 and "|cffffffff" or "|cff777777") .. count .. "|r")
-  b.label:SetTextColor(open and 1 or 0.65, open and 0.82 or 0.65, open and 0 or 0.65)
-  b.sel:SetShown(open)
-  b.line:SetShown(open)
-  b:SetWidth((b.label:GetStringWidth() or 100) + 28)
-end
-
-local function makeLabel(parent, text, font)
-  local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall")
-  fs:SetText(text or "")
-  return fs
-end
-
-local function makeBox(parent, w, numeric)
-  local e = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
-  e:SetSize(w, 20)
-  e:SetAutoFocus(false)
-  if numeric then e:SetNumeric(true) end
-  e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-  e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-  return e
-end
-
--- A radio button with its label; the label is clickable too (see fitRadio).
-local function makeRadio(parent, onClick)
-  local r = CreateFrame("CheckButton", nil, parent, "UIRadioButtonTemplate")
-  r:SetSize(16, 16)
-  r.label = makeLabel(parent, "", "GameFontHighlightSmall")
-  r.label:SetPoint("LEFT", r, "RIGHT", 4, 0)
-  r:SetScript("OnClick", clicked(onClick))
-  return r
-end
-
-local function fitRadio(r, text, checked)
-  r.label:SetText(text)
-  r:SetChecked(checked)
-  r:SetHitRectInsets(0, -((r.label:GetStringWidth() or 0) + 6), 0, 0)
-end
-
-local function makeCheck(parent, onClick)
-  local c = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
-  c:SetSize(24, 24)
-  c.label = makeLabel(parent, "", "GameFontHighlightSmall")
-  c.label:SetPoint("LEFT", c, "RIGHT", 2, 0)
-  c:SetScript("OnClick", clicked(onClick))
-  return c
-end
+-- a form label, without its colon (labels sit above their field)
+local function label(key) return (T(key):gsub("%s*:%s*$", "")) end
 
 -- ---------------------------------------------------------------------------
 -- rows
@@ -211,28 +95,24 @@ local function getRow(i)
   r:SetHeight(ROW_H)
   r:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
   r:SetPoint("RIGHT", content, "RIGHT", 0, 0)
-  local bg = r:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.05 or 0.02)
+  Th.fill(r, i % 2 == 0 and Th.C.alt or Th.C.surface, 1)
+  local sep = Th.line(r)
+  sep:SetPoint("BOTTOMLEFT"); sep:SetPoint("BOTTOMRIGHT")
   r.icon = r:CreateTexture(nil, "ARTWORK")
-  r.icon:SetSize(34, 34)
-  r.icon:SetPoint("LEFT", 4, 0)
-  r.name = r:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 8, 1)
-  r.detail = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  r.detail:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2)
-  r.meta = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  r.icon:SetSize(32, 32)
+  r.icon:SetPoint("LEFT", 8, 0)
+  r.name = Th.text(r, Th.F.text)
+  r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 10, 2)
+  r.detail = Th.text(r, Th.F.small)
+  r.detail:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -3)
+  r.meta = Th.text(r, Th.F.muted)
   r.meta:SetPoint("TOPLEFT", r.detail, "BOTTOMLEFT", 0, -2)
-  for _, fs in ipairs({ r.name, r.detail, r.meta }) do
-    fs:SetWidth(280)
-    fs:SetJustifyH("LEFT")
-    fs:SetWordWrap(false)
-  end
+  for _, fs in ipairs({ r.name, r.detail, r.meta }) do fs:SetWidth(300) end
   r.buttons = {}
   for b = 1, 3 do
-    local btn = makeButton(r, 82, nil, b == 1 and "primary" or nil)
-    if b == 1 then btn:SetPoint("RIGHT", r, "RIGHT", -4, 0)
-    else btn:SetPoint("RIGHT", r.buttons[b - 1], "LEFT", -2, 0) end
+    local btn = Th.button(r, 84, nil, b == 1 and "primary" or "secondary")
+    if b == 1 then btn:SetPoint("RIGHT", r, "RIGHT", -10, 0)
+    else btn:SetPoint("RIGHT", r.buttons[b - 1], "LEFT", -6, 0) end
     r.buttons[b] = btn
   end
   r:EnableMouse(true)
@@ -252,9 +132,9 @@ end
 local function setRow(r, d)
   r.itemID, r.spellID, r.order = d.itemID, d.spellID, d.order
   r.icon:SetTexture(ns.craftIcon(d))
-  r.name:SetText(d.name)
-  r.detail:SetText(d.detail)
-  r.meta:SetText(d.meta)
+  r.name:SetText(ink(d.name))
+  r.detail:SetText(ink(d.detail))
+  r.meta:SetText(ink(d.meta))
   for b = 1, 3 do
     local btn, a = r.buttons[b], d.actions[b]
     if a then
@@ -362,6 +242,7 @@ end
 
 local function allMask(list) return 2 ^ #list - 1 end
 
+
 local function refreshReagents()
   local list, craft = formReagents()
   local key = craft and (craft.spellID and ("e" .. craft.spellID) or craft.itemID)
@@ -371,7 +252,7 @@ local function refreshReagents()
     provided = (list and matsMode == 1) and allMask(list) or 0
   end
   local qty = tonumber(form.qty:GetText()) or 1
-  form.rLabel:SetText(T("F_REAGENTS"))
+  form.rLabel:SetText(label("F_REAGENTS"))
   for i = 1, MAX_REAGENTS do
     local b, r = form.reagents[i], list and list[i]
     if r then
@@ -380,7 +261,7 @@ local function refreshReagents()
       b.given = given
       b.icon:SetTexture(ns.itemIcon(r.id) or 134400)
       b.icon:SetDesaturated(not given)
-      b.icon:SetAlpha(given and 1 or 0.45)
+      b.icon:SetAlpha(given and 1 or 0.4)
       b.check:SetShown(given)
       b.count:SetText(r.n * qty)
       b:Show()
@@ -389,31 +270,43 @@ local function refreshReagents()
       b:Hide()
     end
   end
-  if not craft then form.rHint:SetText("|cff888888" .. T("F_REAGENTS_NONE") .. "|r")
+  local hint = "F_REAGENTS_HINT"
+  if not craft then hint = "F_REAGENTS_NONE"
   elseif not list then
     local many = ns.REAGENTS and ns.REAGENTS[craft.spellID and ("e" .. craft.spellID) or craft.itemID] == false
-    form.rHint:SetText("|cff888888" .. T(many and "F_REAGENTS_MANY" or "F_REAGENTS_UNKNOWN") .. "|r")
-  else form.rHint:SetText("|cff888888" .. T("F_REAGENTS_HINT") .. "|r") end
+    hint = many and "F_REAGENTS_MANY" or "F_REAGENTS_UNKNOWN"
+  end
+  form.rHint:SetText(T(hint))
   form.rHint:ClearAllPoints()
-  if list then form.rHint:SetPoint("LEFT", form.reagents[math.min(#list, MAX_REAGENTS)], "RIGHT", 10, 0)
-  else form.rHint:SetPoint("LEFT", form.rLabel, "LEFT", 100, 0) end
+  if list then form.rHint:SetPoint("LEFT", form.reagents[math.min(#list, MAX_REAGENTS)], "RIGHT", 12, 0)
+  else form.rHint:SetPoint("LEFT", form.reagents[1], "LEFT", 0, 0) end
+end
+
+-- chips side by side, each as wide as its text
+local function chain(chips)
+  for i = 2, #chips do
+    chips[i]:ClearAllPoints()
+    chips[i]:SetPoint("LEFT", chips[i - 1], "RIGHT", 6, 0)
+  end
 end
 
 local function refreshForm()
   refreshReagents()
-  form.l1:SetText(T("F_ITEM"))
-  form.l2:SetText(T("F_QTY"))
-  form.l3:SetText(T("F_TIP"))
-  form.matsLabel:SetText(T("F_MATS_LABEL"))
-  for m = 0, 2 do fitRadio(form.mats[m], ns.matsText(m), matsMode == m) end
-  form.targetLabel:SetText(T("F_TARGET_LABEL"))
+  form.l1:SetText(label("F_ITEM"))
+  form.l2:SetText(label("F_QTY"))
+  form.l3:SetText(label("F_TIP"))
+  form.item.hint:SetText(T("F_ITEM_HINT"))
+  form.matsLabel:SetText(label("F_MATS_LABEL"))
+  for m = 0, 2 do Th.setChip(form.mats[m], ns.matsText(m), matsMode == m) end
+  chain({ form.mats[0], form.mats[1], form.mats[2] })
+  form.targetLabel:SetText(label("F_TARGET_LABEL"))
   local toAddon = ns.db.settings.publishTo == "addon"
-  local tradeText = T("F_TARGET_TRADE") .. (ns.Chat.tradeChannel() and "" or ("|cff888888" .. T("F_TRADE_OFF") .. "|r"))
+  local tradeText = T("F_TARGET_TRADE") .. (ns.Chat.tradeChannel() and "" or T("F_TRADE_OFF"))
   local chID = ns.Channel.id()
-  local addonText = T("F_TARGET_ADDON", ns.Channel.name())
-    .. (chID and (" |cff888888(" .. chID .. ")|r") or ("|cff888888" .. T("F_ADDON_OFF") .. "|r"))
-  fitRadio(form.toTrade, tradeText, not toAddon)
-  fitRadio(form.toAddon, addonText, toAddon)
+  local addonText = T("F_TARGET_ADDON", ns.Channel.name()) .. (chID and (" (" .. chID .. ")") or T("F_ADDON_OFF"))
+  Th.setChip(form.toTrade, tradeText, not toAddon)
+  Th.setChip(form.toAddon, addonText, toAddon)
+  chain({ form.toTrade, form.toAddon })
   form.publish:SetText(T("PUBLISH"))
   form.catalog:SetText(T("CAT_BUTTON"))
   local craft = ns.craftFromText(form.item:GetText())
@@ -461,22 +354,30 @@ local function itemFromCursor(self)
   end
 end
 
-local function buildForm()
-  local p = CreateFrame("Frame", nil, frame)
-  p:SetPoint("TOPLEFT", 22, -72)
-  p:SetPoint("TOPRIGHT", -22, -72)
-  p:SetHeight(122)
-  form.panel = p
-  form.card = makeCard(frame)
-  form.card:SetPoint("TOPLEFT", p, "TOPLEFT", -10, 8)
-  form.card:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 10, -2)
-  p:SetFrameLevel((form.card:GetFrameLevel() or 1) + 2) -- the controls above the card
 
-  form.l1 = makeLabel(p)
-  form.l1:SetPoint("TOPLEFT", 0, -4)
-  form.item = makeBox(p, 200)
-  form.item:SetPoint("LEFT", form.l1, "RIGHT", 12, 0)
-  form.item:SetScript("OnTextChanged", refreshForm)
+local function buildForm()
+  -- labels above their fields, one line per question
+  local p = CreateFrame("Frame", nil, frame)
+  p:SetPoint("TOPLEFT", 18, -90)
+  p:SetPoint("TOPRIGHT", -18, -90)
+  p:SetHeight(140)
+  form.panel = p
+  local function fieldLabel(x)
+    local l = Th.text(p, Th.F.muted)
+    l:SetPoint("TOPLEFT", x, 0)
+    return l
+  end
+  local function rowLabel(y)
+    local l = Th.text(p, Th.F.muted)
+    l:SetPoint("LEFT", p, "TOPLEFT", 0, y)
+    return l
+  end
+  local COL = 110 -- where the choices start
+
+  form.l1 = fieldLabel(0)
+  form.item = Th.input(p, 236)
+  form.item:SetPoint("TOPLEFT", 0, -16)
+  form.item:HookScript("OnTextChanged", refreshForm)
   form.item:SetScript("OnReceiveDrag", itemFromCursor)
   form.item:SetScript("OnMouseUp", itemFromCursor)
   form.item:SetScript("OnEnter", function(self)
@@ -487,50 +388,51 @@ local function buildForm()
   end)
   form.item:SetScript("OnLeave", function() GameTooltip:Hide() end)
   form.preview = p:CreateTexture(nil, "ARTWORK")
-  form.preview:SetSize(20, 20)
-  form.preview:SetPoint("LEFT", form.item, "RIGHT", 4, 0)
+  form.preview:SetSize(24, 24)
+  form.preview:SetPoint("LEFT", form.item, "RIGHT", 6, 0)
 
-  form.l2 = makeLabel(p)
-  form.l2:SetPoint("LEFT", form.preview, "RIGHT", 14, 0)
-  form.qty = makeBox(p, 36, true)
-  form.qty:SetPoint("LEFT", form.l2, "RIGHT", 8, 0)
+  form.l2 = fieldLabel(278)
+  form.qty = Th.input(p, 46, true)
+  form.qty:SetPoint("TOPLEFT", 278, -16)
   form.qty:SetText("1")
-  form.qty:SetScript("OnTextChanged", function() refreshReagents() end)
+  form.qty:HookScript("OnTextChanged", function() refreshReagents() end)
 
-  form.l3 = makeLabel(p)
-  form.l3:SetPoint("LEFT", form.qty, "RIGHT", 14, 0)
-  form.tip = makeBox(p, 56, true)
-  form.tip:SetPoint("LEFT", form.l3, "RIGHT", 8, 0)
+  form.l3 = fieldLabel(336)
+  form.tip = Th.input(p, 70, true)
+  form.tip:SetPoint("TOPLEFT", 336, -16)
   form.tip:SetText("0")
 
-  -- mats: three visible choices
-  form.matsLabel = makeLabel(p)
-  form.matsLabel:SetPoint("LEFT", p, "TOPLEFT", 0, -36)
+  form.catalog = Th.button(p, 96, nil, "secondary")
+  form.catalog:SetPoint("TOPLEFT", 418, -16)
+  form.catalog:SetScript("OnClick", clicked(function() ns.Browse.toggle() end))
+  form.catalog:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(T("CAT_BUTTON"))
+    GameTooltip:AddLine(T("CAT_BUTTON_TT"), 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  form.catalog:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+  form.publish = Th.button(p, 96, nil, "primary")
+  form.publish:SetPoint("TOPRIGHT", 0, -16)
+  form.publish:SetScript("OnClick", clicked(publish))
+
+  -- mats: three chips
+  form.matsLabel = rowLabel(-62)
   form.mats = {}
   for m = 0, 2 do
-    local r = makeRadio(p, function() UI.setMats(m) end)
-    if m == 0 then r:SetPoint("LEFT", p, "TOPLEFT", 100, -36)
-    else r:SetPoint("LEFT", form.mats[m - 1].label, "RIGHT", 18, 0) end
-    form.mats[m] = r
+    form.mats[m] = Th.chip(p, clicked(function() UI.setMats(m) end))
   end
-
-  -- where the line goes: two visible choices
-  form.targetLabel = makeLabel(p)
-  form.targetLabel:SetPoint("LEFT", p, "TOPLEFT", 0, -62)
-  form.toTrade = makeRadio(p, function() ns.Chat.setTarget("trade") end)
-  form.toTrade:SetPoint("LEFT", p, "TOPLEFT", 100, -62)
-  form.toAddon = makeRadio(p, function() ns.Chat.setTarget("addon") end)
-  form.toAddon:SetPoint("LEFT", form.toTrade.label, "RIGHT", 18, 0)
+  form.mats[0]:SetPoint("LEFT", p, "TOPLEFT", COL, -62)
 
   -- reagents of the recipe: a click says who brings each one
-  form.rLabel = makeLabel(p)
-  form.rLabel:SetPoint("LEFT", p, "TOPLEFT", 0, -98)
+  form.rLabel = rowLabel(-94)
   form.reagents = {}
   for i = 1, MAX_REAGENTS do
     local b = CreateFrame("Button", nil, p)
     b:SetSize(28, 28)
-    if i == 1 then b:SetPoint("LEFT", p, "TOPLEFT", 100, -98)
-    else b:SetPoint("LEFT", form.reagents[i - 1], "RIGHT", 4, 0) end
+    if i == 1 then b:SetPoint("LEFT", p, "TOPLEFT", COL, -94)
+    else b:SetPoint("LEFT", form.reagents[i - 1], "RIGHT", 5, 0) end
     b.icon = b:CreateTexture(nil, "ARTWORK")
     b.icon:SetAllPoints()
     b.check = b:CreateTexture(nil, "OVERLAY")
@@ -539,9 +441,7 @@ local function buildForm()
     b.check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
     b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
     b.count:SetPoint("BOTTOMRIGHT", -1, 1)
-    local hl = b:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetAllPoints()
-    hl:SetColorTexture(1, 1, 1, 0.2)
+    Th.fill(b, { 1, 1, 1 }, 0.2, "HIGHLIGHT")
     b:SetScript("OnClick", clicked(function() UI.toggleReagent(i) end))
     b:SetScript("OnEnter", function(self)
       if not self.reagent then return end
@@ -557,22 +457,17 @@ local function buildForm()
     b:Hide()
     form.reagents[i] = b
   end
-  form.rHint = makeLabel(p, "", "GameFontHighlightSmall")
+  form.rHint = Th.text(p, Th.F.muted)
 
-  form.publish = makeButton(p, 120, nil, "primary")
-  form.publish:SetPoint("RIGHT", p, "TOPRIGHT", 0, -36)
-  form.publish:SetScript("OnClick", clicked(publish))
+  -- where the line goes: two chips
+  form.targetLabel = rowLabel(-126)
+  form.toTrade = Th.chip(p, clicked(function() ns.Chat.setTarget("trade") end))
+  form.toTrade:SetPoint("LEFT", p, "TOPLEFT", COL, -126)
+  form.toAddon = Th.chip(p, clicked(function() ns.Chat.setTarget("addon") end))
 
-  form.catalog = makeButton(p, 120)
-  form.catalog:SetPoint("RIGHT", p, "TOPRIGHT", 0, -62)
-  form.catalog:SetScript("OnClick", clicked(function() ns.Browse.toggle() end))
-  form.catalog:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText(T("CAT_BUTTON"))
-    GameTooltip:AddLine(T("CAT_BUTTON_TT"), 1, 1, 1, true)
-    GameTooltip:Show()
-  end)
-  form.catalog:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  form.line = Th.line(frame)
+  form.line:SetPoint("TOPLEFT", 16, -236)
+  form.line:SetPoint("TOPRIGHT", -16, -236)
 
   -- shift-click on an item or an enchant while our box has the focus puts its link there
   local function onInsert(text)
@@ -589,69 +484,56 @@ end
 -- window
 
 local function build()
-  frame = CreateFrame("Frame", "ForeverCraftOrderFrame", UIParent, "BasicFrameTemplateWithInset")
-  frame:SetSize(W, H)
+  frame = Th.window("ForeverCraftOrderFrame", W, H, "HIGH")
   frame:SetPoint("CENTER")
-  frame:SetFrameStrata("HIGH")
-  frame:SetClampedToScreen(true)
-  frame:SetMovable(true)
-  frame:EnableMouse(true)
-  frame:RegisterForDrag("LeftButton")
-  frame:SetScript("OnDragStart", frame.StartMoving)
-  frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
   frame:SetScript("OnShow", function() UI.refresh() end)
-  frame:Hide()
-  table.insert(UISpecialFrames, "ForeverCraftOrderFrame")
+  title = frame.title
 
-  title = makeLabel(frame, "", "GameFontHighlight")
-  title:SetPoint("TOP", 0, -5)
+  optionsButton = Th.button(frame, 84, nil, "secondary")
+  optionsButton:SetPoint("TOPRIGHT", -42, -10)
+  optionsButton:SetScript("OnClick", clicked(function() ns.Options.open() end))
 
   local prev
   for _, t in ipairs(TABS) do
-    local b = makeTab(frame, function() current = t; UI.refresh() end)
-    if prev then b:SetPoint("LEFT", prev, "RIGHT", 2, 0) else b:SetPoint("TOPLEFT", 14, -28) end
+    local b = Th.tab(frame, clicked(function() current = t; UI.refresh() end))
+    if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", 12, -44) end
     tabButtons[t] = b
     prev = b
   end
-  local sep = frame:CreateTexture(nil, "ARTWORK")
-  sep:SetColorTexture(1, 1, 1, 0.12)
-  sep:SetPoint("TOPLEFT", 12, -54)
-  sep:SetPoint("TOPRIGHT", -12, -54)
-  sep:SetHeight(1)
-  optionsButton = makeButton(frame, 90)
-  optionsButton:SetPoint("TOPRIGHT", -14, -29)
-  optionsButton:SetScript("OnClick", clicked(function() ns.Options.open() end))
+  local sep = Th.line(frame)
+  sep:SetPoint("TOPLEFT", 12, -74)
+  sep:SetPoint("TOPRIGHT", -12, -74)
 
-  -- board options
+  -- board: filter and sync
   form.board = CreateFrame("Frame", nil, frame)
-  form.board:SetPoint("TOPLEFT", 12, -62)
-  form.board:SetPoint("TOPRIGHT", -12, -62)
-  form.board:SetHeight(28)
-  form.only = makeCheck(form.board, function(self)
-    ns.db.settings.onlyCraftable = self:GetChecked() and true or false
+  form.board:SetPoint("TOPLEFT", 18, -86)
+  form.board:SetPoint("TOPRIGHT", -18, -86)
+  form.board:SetHeight(24)
+  form.only = Th.chip(form.board, clicked(function()
+    ns.db.settings.onlyCraftable = not ns.db.settings.onlyCraftable
     UI.refresh()
-  end)
-  form.only:SetPoint("TOPLEFT", 0, 0)
-  form.sync = makeButton(form.board, 120)
-  form.sync:SetPoint("TOPRIGHT", 0, -1)
+  end))
+  form.only:SetPoint("LEFT", 0, 0)
+  form.sync = Th.button(form.board, 120, nil, "secondary")
+  form.sync:SetPoint("RIGHT", 0, 0)
   form.sync:SetScript("OnClick", clicked(function() ns.Orders.requestSync(true) end))
 
   buildForm()
 
-  scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("BOTTOMRIGHT", -32, 34)
-  content = CreateFrame("Frame", nil, scroll)
-  content:SetSize(W - 50, 10)
-  scroll:SetScrollChild(content)
+  scroll, content = Th.scroll(frame)
+  content:SetSize(W - 44, 10)
 
-  emptyText = makeLabel(frame, "", "GameFontDisable")
+  emptyText = Th.text(frame, Th.F.muted, "CENTER")
   emptyText:SetPoint("CENTER", scroll, "CENTER", 0, 0)
   emptyText:SetWidth(W - 80)
+  emptyText:SetWordWrap(true)
 
-  statusText = makeLabel(frame, "", "GameFontDisableSmall")
-  statusText:SetPoint("BOTTOMLEFT", 16, 14)
-  statusText:SetPoint("BOTTOMRIGHT", -16, 14)
-  statusText:SetJustifyH("LEFT")
+  local foot = Th.line(frame)
+  foot:SetPoint("BOTTOMLEFT", 12, 32)
+  foot:SetPoint("BOTTOMRIGHT", -12, 32)
+  statusText = Th.text(frame, Th.F.muted)
+  statusText:SetPoint("BOTTOMLEFT", 18, 12)
+  statusText:SetPoint("BOTTOMRIGHT", -18, 12)
 end
 
 function UI.refresh()
@@ -660,26 +542,26 @@ function UI.refresh()
 
   title:SetText(T("TITLE"))
   optionsButton:SetText(T("OPTIONS"))
-  form.only.label:SetText(T("ONLY_CRAFTABLE"))
+  Th.setChip(form.only, T("ONLY_CRAFTABLE"), ns.db.settings.onlyCraftable and true or false)
   form.sync:SetText(T("SYNC"))
 
   local counts = { board = #ns.Orders.board(), mine = #ns.Orders.ownList(), jobs = #ns.Orders.jobs() }
-  for t, b in pairs(tabButtons) do setTab(b, T("TAB_" .. t), counts[t], t == current) end
+  for t, b in pairs(tabButtons) do Th.setTab(b, T("TAB_" .. t), counts[t], t == current) end
 
   form.board:SetShown(current == "board")
   form.panel:SetShown(current == "mine")
-  form.card:SetShown(current == "mine")
-  form.only:SetChecked(ns.db.settings.onlyCraftable)
+  form.line:SetShown(current == "mine")
   if current == "mine" then refreshForm() end
 
   scroll:ClearAllPoints()
-  scroll:SetPoint("TOPLEFT", 12, LIST_TOP[current])
-  scroll:SetPoint("BOTTOMRIGHT", -32, 34)
+  scroll:SetPoint("TOPLEFT", 16, LIST_TOP[current])
+  scroll:SetPoint("BOTTOMRIGHT", -28, 40)
 
   local data, empty = DATA[current]()
   for i, d in ipairs(data) do setRow(getRow(i), d) end
   for i = #data + 1, #rows do rows[i]:Hide() end
   content:SetHeight(math.max(10, #data * ROW_H))
+  Th.updateScroll(scroll)
   emptyText:SetText(#data == 0 and empty or "")
 
   local status
@@ -689,10 +571,9 @@ function UI.refresh()
     local profs = ns.Recipes.professions()
     status = #profs > 0 and T("STATUS_PROFS", table.concat(profs, ", ")) or T("STATUS_NOPROF")
   end
-  statusText:SetText(status)
+  statusText:SetText(ink(status))
 end
 
--- Both come from a slash command or a click: the addon channel may be joined here.
 function UI.toggle()
   ns.Channel.maybeAutoJoin()
   if not frame then build() end

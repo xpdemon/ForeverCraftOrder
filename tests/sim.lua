@@ -6,7 +6,7 @@
 local ADDON_DIR = (arg and arg[1]) or "ForeverCraftOrder"
 local FILES = { "Core.lua", "Locales.lua", "Comm.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua",
                 "Catalog.lua", "Crafters.lua" }
-local UI_FILES = { "UI.lua", "Browse.lua", "Options.lua", "Minimap.lua" }
+local UI_FILES = { "Theme.lua", "UI.lua", "Browse.lua", "Options.lua", "Minimap.lua" }
 
 -- ---------------------------------------------------------------------------
 -- world: clock, timers, network
@@ -1025,6 +1025,22 @@ do
   check(ok, "options en anglais" .. (ok and "" or (" : " .. tostring(err))))
 end
 
+section("Thème clair")
+do
+  local c = newClient("Peintre", { ui = true })
+  local Th = c.ns.Theme
+  check(Th.ink("|cffffffff|Hitem:2862|h[Pierre]|h|r") == "|cff1c1c1c|Hitem:2862|h[Pierre]|h|r", "objet blanc : texte foncé")
+  check(Th.ink("|cnIQ2:|Hitem:1|h[X]|h|r") == "|cff1f8a1a|Hitem:1|h[X]|h|r", "couleur de qualité du client Midnight assombrie")
+  check(Th.ink("|cff40ff40Ouverte|r") == "|cff1f8a3aOuverte|r", "vert lisible sur fond clair")
+  local r, g, b = Th.quality(1)
+  check(r < 0.2 and g < 0.2 and b < 0.2, "qualité commune : presque noir")
+  local ok, err = pcall(c.ns.UI.show, "mine")
+  check(ok, "formulaire au thème clair" .. (ok and "" or (" : " .. tostring(err))))
+  ok, err = pcall(c.ns.Browse.show)
+  check(ok, "catalogue au thème clair" .. (ok and "" or (" : " .. tostring(err))))
+  c.online = false
+end
+
 section("Bouton de la minimap")
 do
   local ui = newClient("Mina", { ui = true })
@@ -1063,7 +1079,7 @@ do
   check(#missing == 0, "aucune clé manquante " .. table.concat(missing, " "))
   -- every T("KEY") used in the code exists
   local used = {}
-  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua" }) do
+  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "Theme.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua" }) do
     local fh = assert(io.open(ADDON_DIR .. "/" .. file))
     local src = fh:read("*a"); fh:close()
     for key in src:gmatch("T%(\"([%w_]+)\"[,%)]") do used[key] = file end -- not "TAB_" .. t

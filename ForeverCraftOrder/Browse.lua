@@ -15,10 +15,11 @@ local Browse = {}
 ns.Browse = Browse
 
 local T = function(...) return ns.T(...) end
-local W, H = 720, 540
-local LEFT_W = 170          -- profession list
-local ROW_H, MAX_ROWS = 38, 200
+local W, H = 740, 560
+local LEFT_W = 180          -- profession list
+local ROW_H, MAX_ROWS = 42, 200
 local RIGHT_W = 130         -- crafters column
+local Th = ns.Theme
 local frame, search, scroll, content, emptyText, countText, loadText, title, headName, headWho
 local profButtons, rows = {}, {}
 local selected = 0          -- index in ns.CATALOG, 0 = every profession
@@ -52,16 +53,14 @@ local function itemKind(id)
   return ok and ns.str(subType) or ""
 end
 
--- the item's quality color, as in bags and tooltips
+-- the item's quality color, as in bags and tooltips (darker, for the light window)
 local function qualityColor(id)
   local q
   if GetQualityF then
     local ok, v = pcall(GetQualityF, id)
     if ok then q = v end
   end
-  local c = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
-  if c and c.r then return c.r, c.g, c.b end
-  return 1, 1, 1
+  return ns.Theme.quality(q)
 end
 
 -- names already read (a search runs on every key typed: thousands of lookups otherwise)
@@ -146,45 +145,36 @@ local function showTooltip(self)
   GameTooltip:Show()
 end
 
-local function text(parent, font, justify)
-  local fs = parent:CreateFontString(nil, "OVERLAY", font)
-  fs:SetJustifyH(justify or "LEFT")
-  fs:SetWordWrap(false)
-  return fs
-end
-
 local function getRow(i)
   if rows[i] then return rows[i] end
   local r = CreateFrame("Button", nil, content)
   r:SetHeight(ROW_H)
   r:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
   r:SetPoint("RIGHT", content, "RIGHT", 0, 0)
-  local bg = r:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.06 or 0.02)
-  local hl = r:CreateTexture(nil, "HIGHLIGHT")
-  hl:SetAllPoints()
-  hl:SetColorTexture(1, 0.82, 0, 0.15)
+  Th.fill(r, i % 2 == 0 and Th.C.alt or Th.C.surface, 1)
+  Th.fill(r, Th.C.accent, 0.12, "HIGHLIGHT")
+  local sep = Th.line(r)
+  sep:SetPoint("BOTTOMLEFT"); sep:SetPoint("BOTTOMRIGHT")
 
   r.icon = r:CreateTexture(nil, "ARTWORK")
   r.icon:SetSize(30, 30)
-  r.icon:SetPoint("LEFT", 4, 0)
+  r.icon:SetPoint("LEFT", 8, 0)
 
   -- right column: known crafters, and whether this character can make it
-  r.who = text(r, "GameFontHighlightSmall", "RIGHT")
-  r.who:SetPoint("TOPRIGHT", r, "TOPRIGHT", -8, -5)
+  r.who = Th.text(r, Th.F.small, "RIGHT")
+  r.who:SetPoint("TOPRIGHT", r, "TOPRIGHT", -12, -7)
   r.who:SetWidth(RIGHT_W)
-  r.mine = text(r, "GameFontHighlightSmall", "RIGHT")
-  r.mine:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -8, 5)
+  r.mine = Th.text(r, Th.F.small, "RIGHT")
+  r.mine:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -12, 7)
   r.mine:SetWidth(RIGHT_W)
 
   -- name on top, profession and kind below, both stopping before the right column
-  r.name = text(r, "GameFontNormal")
-  r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 8, -1)
-  r.name:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + 16), 0)
-  r.kind = text(r, "GameFontDisableSmall")
-  r.kind:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 8, 1)
-  r.kind:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + 16), 0)
+  r.name = Th.text(r, Th.F.text)
+  r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 10, 0)
+  r.name:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + 20), 0)
+  r.kind = Th.text(r, Th.F.muted)
+  r.kind:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 10, 1)
+  r.kind:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + 20), 0)
 
   r:SetScript("OnClick", function(self) if self.entry then Browse.pick(self.entry) end end)
   r:SetScript("OnEnter", showTooltip)
@@ -198,10 +188,11 @@ local function setRow(r, e)
   r.icon:SetTexture(ns.craftIcon(e))
   if e.name then
     r.name:SetText(e.name)
-    if e.itemID then r.name:SetTextColor(qualityColor(e.itemID)) else r.name:SetTextColor(1, 0.82, 0) end
+    if e.itemID then r.name:SetTextColor(qualityColor(e.itemID))
+    else r.name:SetTextColor(Th.C.text[1], Th.C.text[2], Th.C.text[3]) end
   else
     r.name:SetText(T("ITEM_LOADING", tostring(e.itemID or e.spellID)))
-    r.name:SetTextColor(0.5, 0.5, 0.5)
+    r.name:SetTextColor(Th.C.muted[1], Th.C.muted[2], Th.C.muted[3])
   end
   local kind = e.spellID and T("CAT_ENCHANT") or itemKind(e.itemID)
   local where = profName(e.prof)
@@ -209,11 +200,11 @@ local function setRow(r, e)
 
   local n = ns.Crafters and #ns.Crafters.who(e.itemID, e.spellID) or 0
   if n > 0 then
-    r.who:SetText("|cff40ff40" .. (n == 1 and T("CAT_CRAFTER_1") or T("CAT_CRAFTERS", n)) .. "|r")
+    r.who:SetText(Th.ink("|cff40ff40" .. (n == 1 and T("CAT_CRAFTER_1") or T("CAT_CRAFTERS", n)) .. "|r"))
   else
-    r.who:SetText("|cff666666" .. T("CAT_NO_CRAFTER") .. "|r")
+    r.who:SetText(Th.ink("|cff888888" .. T("CAT_NO_CRAFTER") .. "|r"))
   end
-  r.mine:SetText(ns.Recipes.canCraft(e.itemID, e.spellID) and ("|cffffd100" .. T("CAN_CRAFT") .. "|r") or "")
+  r.mine:SetText(ns.Recipes.canCraft(e.itemID, e.spellID) and Th.ink("|cffffd100" .. T("CAN_CRAFT") .. "|r") or "")
   r:Show()
 end
 
@@ -227,21 +218,21 @@ end
 
 local function makeProfButton(i)
   local b = CreateFrame("Button", nil, frame)
-  b:SetSize(LEFT_W - 12, 22)
-  b:SetPoint("TOPLEFT", 12, -34 - i * 24 - (i > 0 and 6 or 0))
-  b.sel = b:CreateTexture(nil, "BACKGROUND")
-  b.sel:SetAllPoints()
-  b.sel:SetColorTexture(1, 0.82, 0, 0.22)
-  local hl = b:CreateTexture(nil, "HIGHLIGHT")
-  hl:SetAllPoints()
-  hl:SetColorTexture(1, 1, 1, 0.08)
-  b.label = text(b, "GameFontHighlight")
-  b.label:SetPoint("LEFT", 8, 0)
-  b.count = text(b, "GameFontDisableSmall", "RIGHT")
-  b.count:SetPoint("RIGHT", -6, 0)
+  b:SetSize(LEFT_W - 16, 26)
+  b:SetPoint("TOPLEFT", 12, -56 - i * 28 - (i > 0 and 8 or 0))
+  b.sel = Th.fill(b, Th.C.alt, 1)
+  b.bar = b:CreateTexture(nil, "ARTWORK")
+  b.bar:SetPoint("TOPLEFT"); b.bar:SetPoint("BOTTOMLEFT")
+  b.bar:SetWidth(3)
+  b.bar:SetColorTexture(Th.C.accent[1], Th.C.accent[2], Th.C.accent[3], 1)
+  Th.fill(b, Th.C.dark, 0.04, "HIGHLIGHT")
+  b.label = Th.text(b, Th.F.text)
+  b.label:SetPoint("LEFT", 12, 0)
+  b.count = Th.text(b, Th.F.muted, "RIGHT")
+  b.count:SetPoint("RIGHT", -8, 0)
   b:SetScript("OnClick", function()
     selected = i
-    if scroll.SetVerticalScroll then scroll:SetVerticalScroll(0) end
+    Th.scrollTop(scroll)
     Browse.refresh()
   end)
   return b
@@ -256,11 +247,12 @@ function Browse.refresh()
   for i, p in ipairs(ns.CATALOG) do total = total + #p.items + #p.enchants end
   for i, b in pairs(profButtons) do
     b.label:SetText(i == 0 and T("CAT_ALL") or profName(ns.CATALOG[i]))
+    b.label:SetFontObject(i == selected and Th.F.text or Th.F.muted)
     b.count:SetText(i == 0 and total or profCount(i))
     b.sel:SetShown(i == selected)
-    if i == selected then b.label:SetTextColor(1, 0.82, 0) else b.label:SetTextColor(1, 1, 1) end
+    b.bar:SetShown(i == selected)
   end
-  if type(search.Instructions) == "table" then search.Instructions:SetText(T("CAT_SEARCH_HINT")) end
+  search.hint:SetText(T("CAT_SEARCH_HINT"))
   headName:SetText(T("CAT_HEAD_RECIPE"))
   headWho:SetText(T("CAT_HEAD_WHO"))
 
@@ -269,6 +261,7 @@ function Browse.refresh()
   for i = 1, shown do setRow(getRow(i), list[i]) end
   for i = shown + 1, #rows do rows[i]:Hide() end
   content:SetHeight(math.max(10, shown * ROW_H))
+  Th.updateScroll(scroll)
   emptyText:SetText(#list == 0 and T("CAT_EMPTY") or "")
   countText:SetText(#list > MAX_ROWS and T("CAT_MORE", #list) or T("CAT_COUNT", #list))
   loadText:SetText(loading > 0 and T("CAT_LOADING", loading) or "")
@@ -285,69 +278,46 @@ function Browse.refreshSoon()
 end
 ns.on("GET_ITEM_INFO_RECEIVED", Browse.refreshSoon)
 
-local function makeSearch()
-  -- the game's search box (magnifier, grey hint, clear button) when it has one
-  local ok, box = pcall(CreateFrame, "EditBox", nil, frame, "SearchBoxTemplate")
-  if not ok or not box then
-    box = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
-  end
-  box:SetSize(260, 22)
-  box:SetAutoFocus(false)
-  box:SetPoint("TOPLEFT", LEFT_W + 20, -34)
-  box:HookScript("OnTextChanged", function() Browse.refresh() end)
-  box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-  box:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
-  return box
-end
-
 local function build()
-  frame = CreateFrame("Frame", "ForeverCraftOrderCatalog", UIParent, "BasicFrameTemplateWithInset")
-  frame:SetSize(W, H)
+  frame = Th.window("ForeverCraftOrderCatalog", W, H, "DIALOG")
   frame:SetPoint("CENTER", 40, -20)
-  frame:SetFrameStrata("DIALOG")
-  frame:SetClampedToScreen(true)
-  frame:SetMovable(true)
-  frame:EnableMouse(true)
-  frame:RegisterForDrag("LeftButton")
-  frame:SetScript("OnDragStart", frame.StartMoving)
-  frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
   frame:SetScript("OnShow", Browse.refresh)
-  frame:Hide()
-  table.insert(UISpecialFrames, "ForeverCraftOrderCatalog")
-
-  title = text(frame, "GameFontHighlight", "CENTER")
-  title:SetPoint("TOP", 0, -5)
+  title = frame.title
 
   -- left: professions, with a separator line
   for i = 0, #(ns.CATALOG or {}) do profButtons[i] = makeProfButton(i) end
   local sep = frame:CreateTexture(nil, "ARTWORK")
-  sep:SetColorTexture(1, 1, 1, 0.12)
-  sep:SetPoint("TOPLEFT", LEFT_W + 6, -30)
-  sep:SetPoint("BOTTOMLEFT", LEFT_W + 6, 10)
+  sep:SetColorTexture(Th.C.line[1], Th.C.line[2], Th.C.line[3], 1)
+  sep:SetPoint("TOPLEFT", LEFT_W + 6, -48)
+  sep:SetPoint("BOTTOMLEFT", LEFT_W + 6, 16)
   sep:SetWidth(1)
 
-  search = makeSearch()
-  countText = text(frame, "GameFontHighlightSmall", "RIGHT")
-  countText:SetPoint("TOPRIGHT", -32, -40)
+  search = Th.input(frame, 300)
+  search:SetPoint("TOPLEFT", LEFT_W + 22, -52)
+  search:HookScript("OnTextChanged", function() Th.scrollTop(scroll); Browse.refresh() end)
+  search:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
+  countText = Th.text(frame, Th.F.muted, "RIGHT")
+  countText:SetPoint("TOPRIGHT", -24, -59)
 
   -- column titles
-  headName = text(frame, "GameFontNormalSmall")
-  headName:SetPoint("TOPLEFT", LEFT_W + 20, -66)
-  headWho = text(frame, "GameFontNormalSmall", "RIGHT")
-  headWho:SetPoint("TOPRIGHT", -40, -66)
+  headName = Th.text(frame, Th.F.muted)
+  headName:SetPoint("TOPLEFT", LEFT_W + 22, -92)
+  headWho = Th.text(frame, Th.F.muted, "RIGHT")
+  headWho:SetPoint("TOPRIGHT", -38, -92)
+  local hl = Th.line(frame)
+  hl:SetPoint("TOPLEFT", LEFT_W + 18, -106)
+  hl:SetPoint("TOPRIGHT", -24, -106)
 
-  scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", LEFT_W + 14, -82)
-  scroll:SetPoint("BOTTOMRIGHT", -32, 30)
-  content = CreateFrame("Frame", nil, scroll)
-  content:SetSize(W - LEFT_W - 50, 10)
-  scroll:SetScrollChild(content)
+  scroll, content = Th.scroll(frame)
+  scroll:SetPoint("TOPLEFT", LEFT_W + 18, -108)
+  scroll:SetPoint("BOTTOMRIGHT", -26, 36)
+  content:SetSize(W - LEFT_W - 44, 10)
 
-  loadText = text(frame, "GameFontDisableSmall")
-  loadText:SetPoint("BOTTOMLEFT", LEFT_W + 20, 12)
-  loadText:SetPoint("BOTTOMRIGHT", -32, 12)
+  loadText = Th.text(frame, Th.F.muted)
+  loadText:SetPoint("BOTTOMLEFT", LEFT_W + 22, 14)
+  loadText:SetPoint("BOTTOMRIGHT", -24, 14)
 
-  emptyText = text(frame, "GameFontDisable", "CENTER")
+  emptyText = Th.text(frame, Th.F.muted, "CENTER")
   emptyText:SetPoint("CENTER", scroll, "CENTER", 0, 0)
 end
 

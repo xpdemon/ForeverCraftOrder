@@ -18,6 +18,7 @@ Orders.lua
 Recipes.lua
 Catalog.lua
 Crafters.lua
+Theme.lua
 UI.lua
 Browse.lua
 Options.lua
