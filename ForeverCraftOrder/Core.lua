@@ -1,0 +1,345 @@
+-- ForeverCraftOrder - Core: shared helpers, saved data, events, slash commands.
+local ADDON, ns = ...
+
+-- The version lives in the .toc only (the release script bumps it there).
+do
+  local get = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+  local v = get and get(ADDON, "Version")
+  ns.VERSION = (type(v) == "string" and v ~= "" and not v:find("@", 1, true)) and v or "dev"
+end
+ns.PREFIX = "FCO1"          -- addon-message prefix (max 16 chars)
+ns.MAX_OWN = 5              -- active orders a character may have at once
+ns.MAX_QTY = 200
+ns.MAX_TIP = 100000         -- gold
+
+local DEFAULTS = {
+  language = nil,           -- "FR" or "EN"; nil = the game's language
+  publishTo = "trade",      -- "trade" (Trade channel) or "addon" (the addon's own channel)
+  channelName = "ForeverCraftOrders",
+  autoJoin = true,          -- join the addon channel on the first click in the addon
+  expireMinutes = 60,       -- an order nobody re-posted is hidden from others after this
+  hideChatLines = false,    -- hide other players' order lines from the chat windows
+  onlyCraftable = false,    -- board shows only what this character can craft
+  sound = true,
+  minimapHide = false,      -- the minimap button is shown
+  minimapAngle = 200,       -- its place around the minimap, in degrees
+}
+
+function ns.matsText(m) return ns.T("MATS_" .. tostring(m)) end
+
+-- ---------------------------------------------------------------------------
+-- Values the game may hand us as "secret" (Midnight client) are never compared.
+
+function ns.isSecret(v)
+  if type(issecretvalue) ~= "function" then return false end
+  local ok, s = pcall(issecretvalue, v)
+  return ok and s == true
+end
+
+-- A plain, readable string, or nil.
+function ns.str(v)
+  if ns.isSecret(v) or type(v) ~= "string" then return nil end
+  return v
+end
+
+function ns.say(msg)
+  print("|cffffb347" .. ns.T("SAY_PREFIX") .. "|r " .. tostring(msg))
+end
+
+function ns.debug(...)
+  if not (ForeverCraftOrderDB and ForeverCraftOrderDB.debug) then return end
+  local t = {}
+  for i = 1, select("#", ...) do t[#t + 1] = tostring((select(i, ...))) end
+  print("|cff888888[FCO]|r " .. table.concat(t, " "))
+end
+
+function ns.now()
+  return (GetServerTime and GetServerTime()) or time()
+end
+
+-- ---------------------------------------------------------------------------
+-- Names.
+-- WoW Forever has no realms and characters have a surname: a player is "First Surname",
+-- exactly as chat senders show it and as whispers take it. UnitName returns the surname
+-- where other clients return the realm. Elsewhere names are kept as "Name-Realm".
+
+do
+  local toc = GetBuildInfo and select(4, GetBuildInfo())
+  ns.FOREVER = type(toc) == "number" and toc >= 16000 and toc < 20000
+end
+
+local function surnameSeparator()
+  local c = Constants and Constants.CharacterNameSeparatorConsts
+  local sep = c and c.CHARACTERNAME_SURNAME_SEPARATOR
+  if type(sep) == "string" and sep ~= "" then return sep end
+  return " "
+end
+
+local realmCache
+local function realm()
+  if not realmCache or realmCache == "" then
+    realmCache = GetNormalizedRealmName and GetNormalizedRealmName() or nil
+    if not realmCache or realmCache == "" then
+      local r = GetRealmName and GetRealmName() or ""
+      realmCache = (r:gsub("[%s%-]", ""))
+    end
+  end
+  return realmCache
+end
+
+function ns.normName(n)
+  n = ns.str(n)
+  if not n or n == "" then return nil end
+  if ns.FOREVER then return n end
+  if not n:find("-", 1, true) then
+    local r = realm()
+    if r ~= "" then n = n .. "-" .. r end
+  end
+  return n
+end
+
+function ns.shortName(n)
+  if type(n) ~= "string" then return "?" end
+  if ns.FOREVER then return n end
+  return n:match("^([^%-]+)") or n
+end
+
+function ns.me()
+  if not ns._me then
+    local first, second = UnitName("player")
+    if ns.FOREVER and ns.str(second) and second ~= "" then
+      ns._me = first .. surnameSeparator() .. second
+    else
+      ns._me = ns.normName(first)
+    end
+  end
+  return ns._me
+end
+
+-- Is this chat line ours? The sender's GUID says it for sure; the name is the fallback.
+-- A GUID match also corrects our own name if the game spells it another way.
+function ns.isMe(sender, guid)
+  guid = ns.str(guid)
+  local mine = UnitGUID and ns.str(UnitGUID("player"))
+  if guid and mine then
+    if guid ~= mine then return false end
+    if sender and sender ~= ns.me() then
+      ns.debug("mon nom dans le chat :", sender, "au lieu de", ns.me())
+      ns._me = sender
+    end
+    return true
+  end
+  return sender ~= nil and sender == ns.me()
+end
+
+-- ---------------------------------------------------------------------------
+-- Items and money
+
+local GetItemInfoF = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+
+function ns.itemLink(id)
+  if not id then return nil end
+  local _, link = GetItemInfoF(id)
+  return link
+end
+
+function ns.itemName(id)
+  if not id then return nil end
+  return (GetItemInfoF(id))
+end
+
+function ns.itemIcon(id)
+  local f = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+  local icon = id and f and f(id)
+  return icon or 134400 -- question mark
+end
+
+-- Calls cb once the item's data is in the client cache (at once if it already is).
+function ns.loadItem(id, cb)
+  if ns.itemLink(id) then cb(); return end
+  if C_Item and C_Item.DoesItemExistByID and not C_Item.DoesItemExistByID(id) then return end
+  if Item and Item.CreateFromItemID then
+    local it = Item:CreateFromItemID(id)
+    if it and not it:IsItemEmpty() then it:ContinueOnItemLoad(cb); return end
+  end
+  if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+  C_Timer.After(1, cb)
+end
+
+-- Item ID from a link, "item:123" or a bare number typed by the player.
+function ns.itemIDFromText(s)
+  s = ns.str(s)
+  if not s then return nil end
+  local id = s:match("|Hitem:(%d+)") or s:match("item:(%d+)") or s:match("^%s*(%d+)%s*$")
+  return tonumber(id)
+end
+
+function ns.goldText(g)
+  g = tonumber(g) or 0
+  if g <= 0 then return ns.T("NONE") end
+  local f = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+  if type(f) == "function" then
+    local ok, s = pcall(f, g * 10000)
+    if ok and type(s) == "string" then return s end
+  end
+  return ns.T("GOLD", g)
+end
+
+function ns.ageText(t)
+  if not t then return "" end
+  local d = math.max(0, ns.now() - t)
+  if d < 60 then return ns.T("AGO_NOW") end
+  if d < 3600 then return ns.T("AGO_MIN", math.floor(d / 60)) end
+  return ns.T("AGO_H", math.floor(d / 3600))
+end
+
+function ns.notify(msg, loud)
+  ns.say(msg)
+  if not (ns.db and ns.db.settings.sound) then return end
+  local kit = SOUNDKIT and (loud and SOUNDKIT.READY_CHECK or SOUNDKIT.TELL_MESSAGE)
+  if kit and PlaySound then pcall(PlaySound, kit, "Master") end
+  if loud and RaidNotice_AddMessage and RaidWarningFrame and ChatTypeInfo then
+    pcall(RaidNotice_AddMessage, RaidWarningFrame, msg, ChatTypeInfo["RAID_WARNING"])
+  end
+end
+
+function ns.refresh()
+  if ns.UI and ns.UI.refresh then ns.UI.refresh() end
+  if ns.Options and ns.Options.refresh then ns.Options.refresh() end
+end
+
+-- ---------------------------------------------------------------------------
+-- Events: several modules may listen to the same one.
+
+local eventFrame = CreateFrame("Frame")
+local handlers = {}
+
+function ns.on(ev, fn)
+  if not handlers[ev] then
+    handlers[ev] = {}
+    if not pcall(eventFrame.RegisterEvent, eventFrame, ev) then ns.debug("évènement absent", ev) end
+  end
+  table.insert(handlers[ev], fn)
+end
+
+eventFrame:SetScript("OnEvent", function(_, ev, ...)
+  local list = handlers[ev]
+  if not list then return end
+  for i = 1, #list do
+    local ok, err = pcall(list[i], ...)
+    if not ok then
+      ns.debug("erreur", ev, err)
+      if geterrorhandler then geterrorhandler()(err) end
+    end
+  end
+end)
+
+-- Called once the character's data is ready (PLAYER_LOGIN).
+local readyList = {}
+function ns.onReady(fn) readyList[#readyList + 1] = fn end
+
+ns.on("ADDON_LOADED", function(name)
+  if name ~= ADDON then return end
+  ForeverCraftOrderDB = ForeverCraftOrderDB or {}
+  local db = ForeverCraftOrderDB
+  db.settings = db.settings or {}
+  for k, v in pairs(DEFAULTS) do
+    if db.settings[k] == nil then db.settings[k] = v end
+  end
+  db.chars = db.chars or {}
+  db.peers = db.peers or {}   -- [Name-Realm] = last time we heard from them (server time)
+  db.seen = db.seen or {}     -- other players' orders, [Owner-Realm#id] = order
+  ns.db = db
+end)
+
+-- Versions up to 0.2.0 kept Forever names with a trailing "-" (no realm) and without the
+-- surname ("Maleb-" for "Maleb Bank"); our own echo then looked like someone else's order.
+local function repairNames(me)
+  local db = ns.db
+  local function fix(n) return type(n) == "string" and (n:gsub("%-$", "")) or n end
+
+  local first = UnitName("player")
+  local mineOld = type(first) == "string" and (first .. "-") or nil
+  local chars = {}
+  for key, c in pairs(db.chars) do
+    local nk = (key == mineOld) and me or fix(key)
+    if not chars[nk] or key == mineOld then chars[nk] = c end
+  end
+  db.chars = chars
+  for name, c in pairs(chars) do
+    for _, o in pairs(c.orders or {}) do
+      o.owner = name
+      o.taker = fix(o.taker)
+    end
+  end
+
+  local peers = {}
+  for n, t in pairs(db.peers) do
+    n = fix(n)
+    if n ~= me then peers[n] = t end
+  end
+  db.peers = peers
+
+  local seen = {}
+  for _, s in pairs(db.seen) do
+    s.owner = fix(s.owner)
+    if s.state == "offline" then s.state = nil end -- whispers went to "Name-": nobody
+    if s.owner and s.owner ~= me and s.id then seen[s.owner .. "#" .. s.id] = s end
+  end
+  db.seen = seen
+  db.settings.channel = nil -- setting of 0.1.0
+end
+
+ns.on("PLAYER_LOGIN", function()
+  local me = ns.me()
+  if ns.FOREVER then repairNames(me) end
+  local c = ns.db.chars[me] or {}
+  c.orders = c.orders or {}       -- own orders, [id] = order
+  c.craftable = c.craftable or {} -- [profession] = { [itemID] = true }
+  ns.db.chars[me] = c
+  ns.char = c
+  for i = 1, #readyList do
+    local ok, err = pcall(readyList[i])
+    if not ok and geterrorhandler then geterrorhandler()(err) end
+  end
+end)
+
+-- ---------------------------------------------------------------------------
+-- Slash commands and the addon compartment
+
+local function help()
+  for _, k in ipairs({ "HELP_OPEN", "HELP_NEW", "HELP_OPTIONS", "HELP_SYNC", "HELP_MINIMAP", "HELP_TEST", "HELP_DEBUG" }) do ns.say(ns.T(k)) end
+end
+
+-- A slash command is typed and sent with Enter: a hardware event, like a click, so the
+-- addon channel may be joined from here.
+SLASH_FOREVERCRAFTORDER1 = "/fco"
+SLASH_FOREVERCRAFTORDER2 = "/commandes"
+SlashCmdList.FOREVERCRAFTORDER = function(msg)
+  msg = (msg or ""):lower():match("^%s*(.-)%s*$")
+  if msg == "" then
+    if ns.UI then ns.UI.toggle() end
+  elseif msg == "new" or msg == "nouvelle" then
+    if ns.UI then ns.UI.show("mine") end
+  elseif msg == "options" or msg == "config" then
+    if ns.Options then ns.Options.open() end
+  elseif msg == "minimap" then
+    ns.Minimap.toggle()
+  elseif msg == "test" then
+    ns.Test.start()
+  elseif msg == "test stop" or msg == "stop" then
+    ns.Test.stop()
+  elseif msg == "sync" then
+    ns.Channel.maybeAutoJoin()
+    ns.Orders.requestSync(true)
+  elseif msg == "debug" then
+    ForeverCraftOrderDB.debug = not ForeverCraftOrderDB.debug
+    ns.say(ns.T(ForeverCraftOrderDB.debug and "DEBUG_ON" or "DEBUG_OFF"))
+  else
+    help()
+  end
+end
+
+function ForeverCraftOrder_OnAddonCompartmentClick()
+  if ns.UI then ns.UI.toggle() end
+end

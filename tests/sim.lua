@@ -1,0 +1,767 @@
+-- Offline simulation of ForeverCraftOrder: several game clients, each with its own copy of
+-- the addon, a fake network for addon whispers and a fake chat channel.
+-- Run from the project root:  lua tests/sim.lua
+-- UI.lua is not loaded (it needs real frames); everything else runs as in the game.
+
+local ADDON_DIR = (arg and arg[1]) or "ForeverCraftOrder"
+local FILES = { "Core.lua", "Locales.lua", "Comm.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua" }
+local UI_FILES = { "UI.lua", "Options.lua", "Minimap.lua" }
+
+-- ---------------------------------------------------------------------------
+-- world: clock, timers, network
+
+local W = { t = 1000, server = 1800000000, timers = {}, clients = {}, mail = {}, failures = 0, checks = 0 }
+
+local function addTimer(delay, fn, interval)
+  local tm = { at = W.t + delay, fn = fn, interval = interval }
+  W.timers[#W.timers + 1] = tm
+  return tm
+end
+
+local function deliverAll()
+  local guard = 0
+  while #W.mail > 0 do
+    guard = guard + 1
+    assert(guard < 10000, "message storm")
+    local m = table.remove(W.mail, 1)
+    m()
+  end
+end
+
+local function advance(dt)
+  local target = W.t + dt
+  while true do
+    deliverAll()
+    local nextTm
+    for _, tm in ipairs(W.timers) do
+      if not tm.cancelled and tm.at <= target and (not nextTm or tm.at < nextTm.at) then nextTm = tm end
+    end
+    if not nextTm then break end
+    W.server = W.server + (nextTm.at - W.t)
+    W.t = nextTm.at
+    if nextTm.interval then nextTm.at = nextTm.at + nextTm.interval else nextTm.cancelled = true end
+    nextTm.fn()
+  end
+  W.server = W.server + (target - W.t)
+  W.t = target
+  deliverAll()
+end
+
+local function fire(c, ev, ...)
+  for _, f in ipairs(c.frames) do
+    if f.events[ev] and f.scripts.OnEvent then f.scripts.OnEvent(f, ev, ...) end
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- one game client
+
+local function itemLink(id)
+  return "|cnIQ3:|Hitem:" .. id .. "::::::::60:::::::::|h[Objet " .. id .. "]|h|r"
+end
+
+local function newClient(name, opts)
+  opts = opts or {}
+  -- Forever: no realm, "First Surname" in chat and whispers; UnitName gives the surname 2nd
+  local full = opts.forever and (name .. " " .. opts.surname) or (name .. "-Realm")
+  local c = { name = name, full = full, frames = {}, log = {}, filters = {}, online = true,
+              addon = opts.addon ~= false, throttleNext = 0, recipes = opts.recipes,
+              channels = opts.noTrade and {} or { { id = 2, name = "Commerce - Ville" } },
+              channelRefuse = opts.channelRefuse, joins = 0 }
+  local env = {}
+  setmetatable(env, { __index = _G })
+  env._G = env
+  env.print = function(...)
+    local t = {}
+    for i = 1, select("#", ...) do t[#t + 1] = tostring((select(i, ...))) end
+    c.log[#c.log + 1] = table.concat(t, " ")
+    if os.getenv("SIM_VERBOSE") then io.write("  [", name, "] ", c.log[#c.log], "\n") end
+  end
+  env.geterrorhandler = function() return function(e) error(e, 0) end end
+  env.GetTime = function() return W.t end
+  env.GetServerTime = function() return W.server end
+  env.time = function() return W.server end
+  env.GetBuildInfo = function() return "1.60.1", "1", "Dec 2026", opts.forever and 16001 or 110200 end
+  env.UnitName = function()
+    if opts.forever and not opts.noSurname then return name, opts.surname end
+    return name
+  end
+  env.UnitGUID = function() return "Player-" .. c.full end
+  env.GetNormalizedRealmName = function() return opts.forever and "" or "Realm" end
+  env.GetRealmName = function() return opts.forever and "" or "Realm" end
+  env.IsInGuild = function() return false end
+  env.GetLocale = function() return opts.locale or "frFR" end
+  -- channels: by number or by name, as the game answers
+  env.GetChannelName = function(key)
+    for _, ch in ipairs(c.channels) do
+      if ch.id == key or (type(key) == "string" and ch.name:lower() == key:lower()) then return ch.id, ch.name end
+    end
+    return 0
+  end
+  env.C_ChatInfo_info = function(name) return { zoneChannelID = name == "Commerce - Ville" and 2 or 0 } end
+  local function joinChannel(chName)
+    c.joins = c.joins + 1
+    addTimer(0.5, function()
+      if c.channelRefuse then
+        fire(c, "CHAT_MSG_CHANNEL_NOTICE", c.channelRefuse, "", "", "5. " .. chName, "", "", 0, 5, chName)
+        return
+      end
+      if env.GetChannelName(chName) ~= 0 then return end
+      c.channels[#c.channels + 1] = { id = 5, name = chName }
+      fire(c, "CHAT_MSG_CHANNEL_NOTICE", "YOU_JOINED", "", "", "5. " .. chName, "", "", 0, 5, chName)
+    end)
+  end
+  env.JoinPermanentChannel = function(chName) joinChannel(chName) end
+  env.LeaveChannelByName = function(chName)
+    for i, ch in ipairs(c.channels) do
+      if ch.name:lower() == chName:lower() then table.remove(c.channels, i); return end
+    end
+  end
+  env.StaticPopup_Hide = function() end
+  env.DEFAULT_CHAT_FRAME = {}
+  env.ChatFrame_OpenChat = function(text) c.box = text end
+  env.ChatFrame_AddMessageEventFilter = function(ev, fn)
+    c.filters[ev] = c.filters[ev] or {}
+    table.insert(c.filters[ev], fn)
+  end
+  env.ERR_CHAT_PLAYER_NOT_FOUND_S = "Aucun joueur nommé '%s' n'est connecté."
+  env.SOUNDKIT = { READY_CHECK = 1, TELL_MESSAGE = 2 }
+  env.PlaySound = function() c.sounds = (c.sounds or 0) + 1 end
+  env.Enum = { SendAddonMessageResult = { Success = 0, InvalidPrefix = 1, InvalidMessage = 2,
+    AddonMessageThrottle = 3, InvalidChatType = 4, NotInGroup = 5, TargetRequired = 6,
+    InvalidChannel = 7, ChannelThrottle = 8, GeneralError = 9 } }
+  env.C_Timer = {
+    After = function(d, fn) addTimer(d, fn) end,
+    NewTicker = function(d, fn)
+      local tm = addTimer(d, fn, d)
+      return { Cancel = function() tm.cancelled = true end }
+    end,
+  }
+  env.C_Item = {
+    GetItemInfo = function(id) return "Objet " .. id, itemLink(id) end,
+    GetItemIconByID = function() return 1 end,
+    DoesItemExistByID = function() return true end,
+  }
+  env.C_ChatInfo = {
+    GetChannelInfoFromIdentifier = function(n) return env.C_ChatInfo_info(n) end,
+    RegisterAddonMessagePrefix = function(p) c.prefix = p end,
+    SendAddonMessage = function(prefix, msg, kind, target)
+      assert(kind == "WHISPER", "only whispers are allowed, got " .. tostring(kind))
+      assert(#msg <= 255, "message too long")
+      if c.throttleNext > 0 then c.throttleNext = c.throttleNext - 1; return 3 end
+      c.sent = (c.sent or 0) + 1
+      local to = W.clients[target]
+      W.mail[#W.mail + 1] = function()
+        if to and to.online then
+          if to.addon and to.prefix == prefix then fire(to, "CHAT_MSG_ADDON", prefix, msg, "WHISPER", c.full) end
+        else
+          local line = env.ERR_CHAT_PLAYER_NOT_FOUND_S:format(target)
+          local hidden = false
+          for _, f in ipairs(c.filters.CHAT_MSG_SYSTEM or {}) do
+            if f(nil, "CHAT_MSG_SYSTEM", line) then hidden = true end
+          end
+          c.hiddenSystem = (c.hiddenSystem or 0) + (hidden and 1 or 0)
+          fire(c, "CHAT_MSG_SYSTEM", line)
+        end
+      end
+      return 0
+    end,
+  }
+  if c.recipes then
+    env.C_TradeSkillUI = {
+      GetAllRecipeIDs = function() local t = {} for i = 1, #c.recipes do t[i] = 100 + i end return t end,
+      GetRecipeInfo = function(rid) return { learned = true } end,
+      GetRecipeSchematic = function(rid) return { outputItemID = c.recipes[rid - 100] } end,
+      GetBaseProfessionInfo = function() return { professionName = "Forge" } end,
+    }
+  end
+  -- frames answer every method (unknown ones do nothing), enough to build the UI
+  local function permissive()
+    local f = { events = {}, scripts = {} }
+    function f:RegisterEvent(ev) self.events[ev] = true end
+    function f:SetScript(k, fn) self.scripts[k] = fn end
+    function f:IsShown() return true end
+    function f:GetText() return self.text or "" end
+    function f:SetText(t) assert(t == nil or type(t) == "string" or type(t) == "number", "SetText: " .. type(t)); self.text = t end
+    function f:GetChecked() return false end
+    function f:HasFocus() return false end
+    function f:SetShown(v) self.shown = v and true or false end
+    function f:SetPoint(_, _, _, x, y) self.x, self.y = x, y end
+    function f:CreateTexture() return permissive() end
+    function f:CreateFontString() return permissive() end
+    c.frames[#c.frames + 1] = f
+    return setmetatable(f, { __index = function() return function() end end })
+  end
+  -- Forever: the modern API is there but empty; the classic window holds the recipes
+  if opts.classicRecipes then
+    env.C_TradeSkillUI = { GetAllRecipeIDs = function() return {} end, GetRecipeInfo = function() return nil end }
+    env.GetNumTradeSkills = function() return #opts.classicRecipes end
+    env.GetTradeSkillInfo = function(i) local r = opts.classicRecipes[i]; return r.name, r.kind end
+    env.GetTradeSkillItemLink = function(i) local r = opts.classicRecipes[i]; return r.item and itemLink(r.item) or nil end
+    env.GetTradeSkillLine = function() return "Forge", 75, 150 end
+  end
+  env.CreateFrame = function() return permissive() end
+  env.UIParent, env.UISpecialFrames, env.GameTooltip = {}, {}, permissive()
+  env.hooksecurefunc = function() end
+  -- a round minimap 140 px wide, centred at (500, 400); the cursor is moved by the tests
+  env.Minimap = setmetatable({
+    GetWidth = function() return 140 end, GetHeight = function() return 140 end,
+    GetCenter = function() return 500, 400 end, GetEffectiveScale = function() return 1 end,
+  }, { __index = function() return function() end end })
+  c.cursor = { 500, 400 }
+  env.GetCursorPosition = function() return c.cursor[1], c.cursor[2] end
+  env.SlashCmdList = {}
+  c.env = env
+
+  local ns = {}
+  local files = { unpack(FILES) }
+  if opts.ui then for _, f in ipairs(UI_FILES) do files[#files + 1] = f end end
+  for _, file in ipairs(files) do
+    local chunk = assert(loadfile(ADDON_DIR .. "/" .. file))
+    setfenv(chunk, env)
+    chunk("ForeverCraftOrder", ns)
+  end
+  c.ns = ns
+  W.clients[c.full] = c
+  if opts.db then env.ForeverCraftOrderDB = opts.db end
+  fire(c, "ADDON_LOADED", "ForeverCraftOrder")
+  fire(c, "PLAYER_LOGIN")
+  return c
+end
+
+-- The player presses Enter on what the addon put in the chat box: everyone in the channel
+-- (the sender too) receives the line.
+-- Only the players in that channel (by name) receive the line.
+local function pressEnter(c, wantChannel)
+  local text = assert(c.box, c.name .. " has nothing in the chat box")
+  c.box = nil
+  local chan, line = text:match("^/(%d+) (.*)$")
+  local _, chName = c.env.GetChannelName(tonumber(chan))
+  assert(type(chName) == "string", "line sent to a channel " .. c.name .. " is not in: " .. text)
+  assert(not wantChannel or chName == wantChannel, "line went to " .. chName .. ", expected " .. tostring(wantChannel))
+  for _, other in pairs(W.clients) do
+    if other.online and other.env.GetChannelName(chName) ~= 0 then
+      -- text, sender, language, "N. name", sender2, flags, zone ID, number, base name, language ID, line ID, GUID
+      fire(other, "CHAT_MSG_CHANNEL", line, c.full, "", tostring(chan) .. ". " .. chName, "", "", 0, tonumber(chan), chName, 0, 1, "Player-" .. c.full)
+    end
+  end
+  deliverAll()
+  return chName
+end
+
+local function lastLog(c) return c.log[#c.log] or "" end
+
+-- ---------------------------------------------------------------------------
+-- checks
+
+local function check(cond, label)
+  W.checks = W.checks + 1
+  if cond then
+    io.write("  ok   ", label, "\n")
+  else
+    W.failures = W.failures + 1
+    io.write("  FAIL ", label, "\n")
+  end
+end
+
+local function section(s) io.write("\n", s, "\n") end
+
+local function boardOf(c) return c.ns.Orders.board() end
+local function onlyOrder(c) return boardOf(c)[1] end
+
+-- ---------------------------------------------------------------------------
+
+section("Ligne de chat : format et lecture")
+do
+  local c = newClient("Parser")
+  local Chat = c.ns.Chat
+  local o = { id = "k3p9", itemID = 2000, link = itemLink(2000), qty = 2, mats = 1, tip = 5 }
+  local line = Chat.line(o)
+  check(#line < 255, "la ligne tient dans un message de chat (" .. #line .. " car.)")
+  local p = Chat.parse(line)
+  check(p and p.id == "k3p9" and p.itemID == 2000 and p.qty == 2 and p.mats == 1 and p.tip == 5, "relue à l'identique")
+  check(p and p.link == itemLink(2000), "le lien d'objet est récupéré (format |cnIQ)")
+  local old = "|cff1eff00|Hitem:3000::::::::60:::::::::|h[Vieux]|h|r"
+  local p2 = Chat.parse("Cherche artisan : " .. old .. " <FCO:ab12:1:0:0>")
+  check(p2 and p2.link == old and p2.itemID == 3000, "lien au format |cff accepté")
+  check(Chat.parse("Cherche " .. old .. " <FCO:ab12:0:0:0>") == nil, "quantité 0 refusée")
+  check(Chat.parse("Cherche " .. old .. " <FCO:ab12:1:3:0>") == nil, "mode de compos inconnu refusé")
+  check(Chat.parse("Cherche artisan <FCO:ab12:1:0:0>") == nil, "ligne sans objet ignorée")
+  check(Chat.parse("Bonjour tout le monde") == nil, "ligne ordinaire ignorée")
+  c.online = false
+end
+
+section("Publication, acceptation, premier arrivé")
+local alice = newClient("Alice")
+local bob = newClient("Bob", { recipes = { 2000, 2001 } })
+local carol = newClient("Carol")
+do
+  -- Bob opens his profession window once
+  fire(bob, "TRADE_SKILL_SHOW")
+  advance(1)
+  check(bob.ns.Recipes.canCraft(2000) == true and bob.ns.Recipes.canCraft(9999) == false, "Bob : recettes lues")
+  check(carol.ns.Recipes.canCraft(2000) == nil, "Carol : métier jamais ouvert = inconnu")
+
+  local o = alice.ns.Orders.create(2000, itemLink(2000), 2, 1, 5)
+  check(o and o.status == "draft", "commande créée en brouillon")
+  advance(0.1)
+  check(alice.box and alice.box:find("^/2 Cherche artisan"), "la ligne attend dans la barre de chat, canal Commerce")
+  check(#boardOf(bob) == 0, "rien n'est visible avant Entrée")
+  pressEnter(alice)
+  check(o.status == "open" and o.postedAt, "l'écho de la ligne ouvre la commande")
+  check(#boardOf(bob) == 1 and #boardOf(carol) == 1, "Bob et Carol voient la commande")
+  check(lastLog(bob):find("Nouvelle commande que tu peux réaliser", 1, true), "Bob est prévenu (il sait la faire)")
+  check(not lastLog(carol):find("Nouvelle commande", 1, true), "Carol n'est pas prévenue")
+
+  local k = alice.full .. "#" .. o.id
+  bob.ns.Orders.accept(k)
+  carol.ns.Orders.accept(k)
+  advance(0.5)
+  check(o.status == "taken" and o.taker == bob.full, "Alice : prise par Bob, le premier")
+  check(#bob.ns.Orders.jobs() == 1, "Bob la retrouve dans Mes travaux")
+  check(#boardOf(carol) == 0 and lastLog(carol):find("déjà prise", 1, true), "Carol reçoit un refus : déjà prise")
+  check(lastLog(alice):find("Bob accepte", 1, true), "Alice est prévenue")
+
+  bob.ns.Orders.release(k)
+  advance(0.5)
+  check(o.status == "open" and o.taker == nil, "Bob abandonne : la commande est rouverte")
+  check(#bob.ns.Orders.jobs() == 0, "Bob n'a plus de travail")
+
+  pressEnter((function() alice.ns.Orders.republish(o.id); advance(0.1); return alice end)())
+  check(#boardOf(carol) == 1, "republiée : Carol la revoit malgré son refus précédent")
+  bob.ns.Orders.accept(k)
+  advance(0.5)
+  check(o.status == "taken", "Bob la reprend")
+  alice.ns.Orders.complete(o.id)
+  advance(0.5)
+  check(alice.ns.Orders.activeOwnCount() == 0, "Alice la marque terminée")
+  check(#bob.ns.Orders.jobs() == 0 and lastLog(bob):find("terminée", 1, true), "Bob est prévenu, la commande disparaît")
+end
+
+section("Usurpation : seules les réponses du propriétaire comptent")
+do
+  local o = alice.ns.Orders.create(2001, itemLink(2001), 1, 0, 0)
+  advance(0.1); pressEnter(alice)
+  local mallory = newClient("Mallory")
+  local k = alice.full .. "#" .. o.id
+  carol.ns.Orders.accept(k)
+  -- Mallory pretends to be the owner and confirms to Bob / cancels for Carol
+  mallory.ns.Comm.send(bob.full, "K:" .. o.id)
+  advance(0.5)
+  check(#bob.ns.Orders.jobs() == 0, "un faux K d'un tiers n'attribue rien")
+  mallory.ns.Comm.send(carol.full, "X:" .. o.id)
+  advance(0.5)
+  check(#carol.ns.Orders.jobs() == 1, "un faux X d'un tiers n'annule rien")
+  alice.ns.Orders.cancel(o.id)
+  advance(0.5)
+  check(#carol.ns.Orders.jobs() == 0 and lastLog(carol):find("annulé", 1, true), "le vrai X d'Alice annule chez Carol")
+  mallory.online = false
+end
+
+section("Synchronisation à la connexion")
+local dave
+do
+  local o = alice.ns.Orders.create(2000, itemLink(2000), 3, 2, 10)
+  advance(0.1); pressEnter(alice)
+  -- Dave was offline during the post; he knows Bob from an earlier session
+  dave = newClient("Dave", { db = { peers = { ["Bob-Realm"] = W.server - 3600 } } })
+  check(#boardOf(dave) == 0, "Dave arrive : liste vide")
+  advance(25)  -- the login sync runs after 20 s
+  local s = onlyOrder(dave)
+  check(s and s.owner == alice.full and s.via == "sync" and s.qty == 3 and s.tip == 10, "Dave reçoit la commande d'Alice relayée par Bob")
+  check(s and s.link == itemLink(2000), "le lien est reconstruit depuis l'ID")
+  dave.ns.Orders.accept(alice.full .. "#" .. o.id)
+  advance(0.5)
+  check(o.status == "taken" and o.taker == dave.full, "Dave peut l'accepter : Alice confirme")
+  check(dave.ns.db.peers[alice.full] ~= nil, "Alice devient un pair de Dave")
+  local before = bob.sent or 0
+  dave.ns.Orders.requestSync(true)
+  advance(1)
+  check((bob.sent or 0) == before, "Bob ne répond pas deux fois de suite au même joueur (anti-flood)")
+  alice.ns.Orders.cancel(o.id)
+  advance(0.5)
+end
+
+section("Propriétaire hors ligne, ou sans l'addon")
+do
+  local zed = newClient("Zed")
+  local o = zed.ns.Orders.create(2000, itemLink(2000), 1, 0, 1)
+  advance(0.1); pressEnter(zed)
+  zed.online = false
+  local k = zed.full .. "#" .. o.id
+  carol.ns.Orders.accept(k)
+  advance(0.5)
+  check(carol.ns.db.seen[k].state == "offline" and #carol.ns.Orders.jobs() == 0, "hors ligne : l'acceptation est annulée tout de suite")
+  local still = false
+  for _, s in ipairs(boardOf(carol)) do if s.owner == zed.full then still = true end end
+  check(not still, "les commandes de Zed quittent la liste de Carol")
+  check(lastLog(carol):find("pas connecté", 1, true), "Carol est prévenue")
+  check((carol.hiddenSystem or 0) >= 1, "le message système du serveur est masqué")
+
+  local yann = newClient("Yann")
+  local o2 = yann.ns.Orders.create(2001, itemLink(2001), 1, 0, 0)
+  advance(0.1); pressEnter(yann)
+  yann.addon = false  -- addon turned off since
+  local k2 = yann.full .. "#" .. o2.id
+  carol.ns.Orders.accept(k2)
+  advance(5)
+  check(carol.ns.db.seen[k2].state == "pending", "sans réponse : en attente")
+  advance(11)
+  check(carol.ns.db.seen[k2].state == nil and lastLog(carol):find("Pas de réponse", 1, true), "après 15 s : abandon et message")
+  yann.online = false
+end
+
+section("Limite de débit du client")
+do
+  local o = alice.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
+  advance(0.1); pressEnter(alice)
+  carol.throttleNext = 2
+  carol.ns.Orders.accept(alice.full .. "#" .. o.id)
+  advance(0.2)
+  check(o.status == "open", "refusé par la limite : rien n'est parti")
+  advance(3)
+  check(o.status == "taken" and o.taker == carol.full, "renvoyé ensuite automatiquement")
+  alice.ns.Orders.cancel(o.id)
+  advance(0.5)
+end
+
+section("Vérification des commandes affichées")
+do
+  local stale = #boardOf(bob)
+  check(stale > 0, ("Bob voit encore %d commande(s) prise(s), annulée(s) ou de joueurs partis"):format(stale))
+  local logs = #bob.log
+  bob.ns.Orders.verifyBoard()
+  advance(1)
+  check(#boardOf(bob) == 0, "après vérification auprès des propriétaires : liste à jour")
+  check(#bob.log == logs, "vérification silencieuse (aucun message dans le chat)")
+
+  local o = alice.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
+  advance(0.1); pressEnter(alice)
+  advance(61)
+  bob.ns.Orders.verifyBoard()
+  advance(1)
+  check(#boardOf(bob) == 1, "une commande toujours ouverte reste affichée")
+
+  local k = alice.full .. "#" .. o.id
+  carol.ns.Orders.accept(k)
+  advance(0.5)
+  carol.online = false           -- Carol is away when Alice cancels: the X is lost
+  alice.ns.Orders.cancel(o.id)
+  advance(0.5)
+  carol.online = true
+  check(#carol.ns.Orders.jobs() == 1, "Carol, absente, croit encore avoir le travail")
+  advance(121)
+  carol.ns.Orders.verifyBoard()
+  advance(1)
+  check(#carol.ns.Orders.jobs() == 0 and lastLog(carol):find("plus pour toi", 1, true), "sa vérification lui apprend l'annulation")
+end
+
+section("Expiration et nettoyage")
+do
+  local o = alice.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
+  advance(0.1); pressEnter(alice)
+  local k = alice.full .. "#" .. o.id
+  local function visible()
+    for _, s in ipairs(boardOf(bob)) do if bob.ns.Orders.key(s.owner, s.id) == k then return true end end
+    return false
+  end
+  check(visible(), "visible juste après publication")
+  advance(61 * 60)
+  check(not visible() and #boardOf(bob) == 0, "cachée après 60 min sans republication")
+  check(alice.ns.Orders.isExpired(o), "Alice la voit expirée")
+  local n = 0
+  for _ in pairs(bob.ns.db.seen) do n = n + 1 end
+  check(n == 0, "le nettoyage périodique l'a retirée des données de Bob")
+  alice.ns.Orders.republish(o.id); advance(0.1); pressEnter(alice)
+  check(visible() and not alice.ns.Orders.isExpired(o), "republiée : de nouveau visible")
+end
+
+section("Limite de commandes par personnage")
+do
+  local c = newClient("Hugo")
+  for i = 1, 5 do c.ns.Orders.create(2000 + i, itemLink(2000 + i), 1, 0, 0) end
+  local o, err = c.ns.Orders.create(2100, itemLink(2100), 1, 0, 0)
+  check(o == nil and err and err:find("maximum", 1, true), "6e commande refusée : " .. tostring(err))
+  c.online = false
+end
+
+section("Langue anglaise")
+do
+  local en = newClient("Emma", { locale = "enUS" })
+  check(en.ns.lang() == "EN", "client anglais : langue EN par défaut")
+  local o = en.ns.Orders.create(2000, itemLink(2000), 2, 1, 5)
+  advance(0.1)
+  check(en.box and en.box:find("LF crafter: ", 1, true) and en.box:find("mats provided, tip 5g", 1, true), "ligne en anglais : " .. tostring(en.box))
+  check(lastLog(en):find("press |cff40ff40Enter|r", 1, true), "message en anglais")
+  pressEnter(en)
+  local seenByBob = false
+  for _, s in ipairs(boardOf(bob)) do if s.owner == en.full and s.id == o.id then seenByBob = true end end
+  check(seenByBob, "un client français lit la commande anglaise")
+  en.ns.db.settings.language = "FR"
+  check(en.ns.T("ACCEPT") == "Accepter", "passage au français dans les options")
+  en.ns.Orders.cancel(o.id)
+  en.online = false
+end
+
+section("Canal de l'addon")
+do
+  local fred = newClient("Fred", { ui = true })
+  local gina = newClient("Gina", { ui = true })
+  local hank = newClient("Hank")                   -- has the addon, never clicks in it
+  check(fred.ns.Channel.id() == nil, "pas dans le canal au chargement (il faut un clic)")
+  fred.ns.UI.show("board")
+  gina.ns.UI.show("board")
+  advance(1)
+  check(fred.ns.Channel.id() == 5 and gina.ns.Channel.id() == 5, "rejoint au premier clic (option automatique)")
+  check(lastLog(fred):find("ForeverCraftOrders rejoint", 1, true), "message de confirmation")
+  fred.ns.UI.show("mine"); advance(1)
+  check(fred.joins == 1, "une seule demande de connexion")
+
+  fred.ns.db.settings.publishTo = "addon"
+  local o = fred.ns.Orders.create(2000, itemLink(2000), 1, 0, 2)
+  advance(0.1)
+  check(fred.box and fred.box:find("^/5 Cherche artisan"), "la ligne vise le canal de l'addon (n° 5)")
+  pressEnter(fred, "ForeverCraftOrders")
+  local function sees(c)
+    for _, s in ipairs(boardOf(c)) do if s.owner == fred.full and s.id == o.id then return true end end
+    return false
+  end
+  check(sees(gina) and not sees(hank) and not sees(carol), "seuls les membres du canal la voient")
+  check(o.status == "open", "l'écho dans le canal de l'addon ouvre la commande")
+
+  -- someone not in the channel yet who posts there: joins, then the line waits in the box
+  local ivan = newClient("Ivan")
+  ivan.ns.db.settings.publishTo = "addon"
+  ivan.ns.Orders.create(2001, itemLink(2001), 1, 0, 0)
+  advance(0.1)
+  check(ivan.box == nil, "pas encore dans le canal : rien dans la barre")
+  advance(1)
+  check(ivan.box and ivan.box:find("^/5 "), "après la connexion au canal, la ligne attend l'Entrée")
+  ivan.box = nil
+
+  fred.ns.Channel.leave()
+  check(fred.ns.Channel.id() == nil and fred.ns.db.settings.autoJoin == false and fred.ns.db.settings.publishTo == "trade",
+    "Quitter : hors du canal, plus de connexion auto, publication remise sur Commerce")
+  fred.ns.UI.show("board"); advance(1)
+  check(fred.ns.Channel.id() == nil, "un clic ne le fait pas revenir")
+
+  check(fred.ns.Channel.rename("a b") == false and lastLog(fred):find("invalide", 1, true), "nom invalide refusé")
+  check(fred.ns.Channel.rename("AtelierHurlevent") and fred.ns.Channel.name() == "AtelierHurlevent", "nom changé")
+  advance(1)
+  check(fred.ns.Channel.id() == 5, "le nouveau canal est rejoint")
+  fred.online, gina.online, hank.online, ivan.online = false, false, false, false
+end
+
+section("Canal refusé ou introuvable")
+do
+  local jo = newClient("Jo", { channelRefuse = "BANNED" })
+  jo.ns.db.settings.publishTo = "addon"
+  jo.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
+  advance(6)
+  check(jo.ns.Channel.refused == "BANNED", "le refus du serveur est retenu")
+  check(jo.box == nil, "aucune ligne dans la barre")
+  local said = table.concat(jo.log, "\n")
+  check(said:find("t'a refusé (BANNED)", 1, true) and said:find("Impossible de rejoindre", 1, true), "le joueur est prévenu")
+  local before = jo.joins
+  jo.ns.Channel.maybeAutoJoin()
+  check(jo.joins == before, "plus de tentative automatique après un refus")
+
+  local kim = newClient("Kim")
+  fire(kim, "CHANNEL_PASSWORD_REQUEST", "ForeverCraftOrders")
+  check(kim.ns.Channel.refused == "WRONG_PASSWORD" and lastLog(kim):find("mot de passe", 1, true), "canal protégé par mot de passe : prévenu, rien de tapé")
+
+  local leo = newClient("Leo", { noTrade = true })
+  local o = leo.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
+  advance(0.1)
+  check(leo.box == nil and lastLog(leo):find("pas dans le canal Commerce", 1, true), "hors ville : pas de Commerce, le joueur est prévenu")
+  check(o.status == "draft", "la commande reste en brouillon (Publier plus tard)")
+  jo.online, kim.online, leo.online = false, false, false
+end
+
+section("Noms Forever : nom de famille, pas de royaume")
+do
+  local maleb = newClient("Maleb", { forever = true, surname = "Bank" })
+  local nora = newClient("Nora", { forever = true, surname = "Vent" })
+  check(maleb.ns.me() == "Maleb Bank", "mon nom : « " .. tostring(maleb.ns.me()) .. " » (prénom + nom, sans tiret)")
+  local o = maleb.ns.Orders.create(7966, itemLink(7966), 10, 0, 20)
+  advance(0.1); pressEnter(maleb)
+  check(o.status == "open", "ma propre ligne est reconnue : commande ouverte")
+  local n = 0
+  for _ in pairs(maleb.ns.db.seen) do n = n + 1 end
+  check(n == 0, "elle n'apparaît pas comme la commande d'un autre")
+  local s = nil
+  for _, x in ipairs(boardOf(nora)) do if x.id == o.id then s = x end end
+  check(s and s.owner == "Maleb Bank", "Nora la voit, de « Maleb Bank »")
+  nora.ns.Orders.accept("Maleb Bank#" .. o.id)
+  advance(0.5)
+  check(o.status == "taken" and o.taker == "Nora Vent", "le chuchotement d'addon arrive : prise par Nora Vent")
+  check(#nora.ns.Orders.jobs() == 1, "Nora a le travail")
+
+  -- the game gives only the first name: the GUID of our own line tells us who we are
+  local oscar = newClient("Oscar", { forever = true, surname = "Pont", noSurname = true })
+  check(oscar.ns.me() == "Oscar", "sans nom de famille connu : « Oscar »")
+  local o2 = oscar.ns.Orders.create(7966, itemLink(7966), 1, 0, 0)
+  advance(0.1); pressEnter(oscar)
+  check(o2.status == "open" and oscar.ns.me() == "Oscar Pont", "l'identifiant du perso reconnaît la ligne et corrige le nom")
+
+  -- data saved by 0.2.0 and before
+  local paul = newClient("Paul", { forever = true, surname = "Roc", db = {
+    settings = { channel = "testFCO" },
+    chars = { ["Paul-"] = { orders = { ab12 = { id = "ab12", owner = "Paul-", itemID = 7966, link = itemLink(7966),
+      qty = 1, mats = 0, tip = 0, status = "draft", createdAt = W.server } }, craftable = {} } },
+    seen = { ["Paul Roc-#ab12"] = { id = "ab12", owner = "Paul Roc-", itemID = 7966, qty = 1, mats = 0, tip = 0,
+      state = "offline", postedAt = W.server },
+      ["Nora Vent-#zz99"] = { id = "zz99", owner = "Nora Vent-", itemID = 7966, qty = 1, mats = 0, tip = 0,
+      state = "offline", postedAt = W.server } },
+    peers = { ["Paul Roc-"] = W.server, ["Nora Vent-"] = W.server },
+  } })
+  local mine = paul.ns.char.orders.ab12
+  check(mine and mine.owner == "Paul Roc", "réparation : ma commande retrouvée sous « Paul Roc »")
+  check(paul.ns.db.seen["Paul Roc-#ab12"] == nil and paul.ns.db.seen["Paul Roc#ab12"] == nil, "réparation : ma commande n'est plus vue comme celle d'un autre")
+  local z = paul.ns.db.seen["Nora Vent#zz99"]
+  check(z and z.owner == "Nora Vent" and z.state == nil, "réparation : la commande de Nora, sans tiret, n'est plus « hors ligne »")
+  check(paul.ns.db.peers["Nora Vent"] and not paul.ns.db.peers["Paul Roc"] and not paul.ns.db.peers["Nora Vent-"], "réparation : liste des contacts")
+  check(paul.ns.db.settings.channel == nil, "réparation : ancien réglage 0.1 supprimé")
+  maleb.online, nora.online, oscar.online, paul.online = false, false, false, false
+end
+
+section("Mode test : un seul compte")
+do
+  local solo = newClient("Solo", { forever = true, surname = "Test", ui = true, recipes = { 7966 } })
+  fire(solo, "TRADE_SKILL_SHOW"); advance(1)
+  local mine = solo.ns.Orders.create(2841, itemLink(2841), 1, 0, 3)
+  advance(0.1); pressEnter(solo)
+  check(mine.status == "open", "ma commande est ouverte")
+  local ok, err = pcall(solo.env.SlashCmdList.FOREVERCRAFTORDER, "test")
+  check(ok, "/fco test" .. (ok and "" or (" : " .. tostring(err))))
+  local b = boardOf(solo)
+  check(#b == 2 and b[1].owner == "Testeur Fictif", "2 commandes fictives dans la liste")
+  local first
+  for _, s in ipairs(b) do if s.id == "test1" then first = s end end
+  check(first and first.itemID == 7966, "la 1re porte sur une recette que je connais")
+  solo.ns.Orders.accept("Testeur Fictif#test1")
+  solo.ns.Orders.accept("Testeur Fictif#test2")
+  advance(1.5)
+  check(#solo.ns.Orders.jobs() == 1, "1re acceptée : confirmée par le client fictif, dans Mes travaux")
+  check(table.concat(solo.log, " "):find("déjà prise", 1, true) ~= nil, "2e refusée : déjà prise")
+  advance(4)
+  check(mine.status == "taken" and mine.taker == "Testeur Fictif", "ma commande est prise par l'artisan fictif")
+  check(table.concat(solo.log, " "):find("Réseau OK", 1, true) ~= nil, "chuchotement d'addon à soi-même revenu")
+  check((solo.sent or 0) == 1, "rien n'est envoyé au joueur fictif sur le réseau (seul le test réseau part)")
+  solo.ns.UI.show("board"); advance(61); solo.ns.UI.show("jobs"); advance(2)
+  check(#solo.ns.Orders.jobs() == 1, "la vérification de la liste ne retire pas le travail fictif")
+  solo.ns.Orders.complete(mine.id)
+  advance(1)
+  pcall(solo.env.SlashCmdList.FOREVERCRAFTORDER, "test stop")
+  local left = 0
+  for _, s in pairs(solo.ns.db.seen) do if s.owner == "Testeur Fictif" then left = left + 1 end end
+  check(left == 0 and not solo.ns.db.peers["Testeur Fictif"], "/fco test stop retire tout")
+  solo.online = false
+end
+
+section("Métiers : fenêtre classique de Forever")
+do
+  local recipes = {
+    { name = "Matériaux", kind = "header" },
+    { name = "Silex à aiguiser solide", kind = "optimal", item = 7966 },
+    { name = "Barre de bronze", kind = "easy", item = 2841 },
+  }
+  local anko = newClient("Anko", { forever = true, surname = "Maleb", classicRecipes = recipes })
+  check(anko.ns.Recipes.canCraft(7966) == nil, "avant la fenêtre de métier : inconnu")
+  fire(anko, "TRADE_SKILL_SHOW"); advance(1)
+  check(anko.ns.Recipes.canCraft(7966) == true and anko.ns.Recipes.canCraft(2841) == true, "API moderne vide : la fenêtre classique est lue")
+  check(anko.ns.Recipes.canCraft(9999) == false, "une recette inconnue reste inconnue")
+  check(lastLog(anko):find("Forge : 2 recettes", 1, true) ~= nil, "message : " .. lastLog(anko))
+  -- the player collapses a category: the next read sees fewer recipes, none is forgotten
+  recipes[3] = nil
+  fire(anko, "TRADE_SKILL_UPDATE"); advance(1)
+  check(anko.ns.Recipes.canCraft(2841) == true, "catégorie repliée : la recette déjà lue reste connue")
+  anko.online = false
+end
+
+section("Interface : construction et affichage des trois onglets")
+do
+  local ui = newClient("Iris", { ui = true, recipes = { 2000 } })
+  fire(ui, "TRADE_SKILL_SHOW"); advance(1)
+  local mine = ui.ns.Orders.create(2002, itemLink(2002), 1, 2, 3)
+  advance(0.1); pressEnter(ui)
+  local o = alice.ns.Orders.create(2000, itemLink(2000), 4, 1, 7)
+  advance(0.1); pressEnter(alice)
+  ui.ns.Orders.accept(alice.full .. "#" .. o.id)
+  advance(0.5)
+  local o2 = alice.ns.Orders.create(2001, itemLink(2001), 1, 0, 0)
+  advance(0.1); pressEnter(alice)
+  for _, tab in ipairs({ "board", "mine", "jobs" }) do
+    local ok, err = pcall(ui.ns.UI.show, tab)
+    check(ok, "onglet " .. tab .. (ok and "" or (" : " .. tostring(err))))
+  end
+  check(#ui.ns.Orders.jobs() == 1 and #ui.ns.Orders.board() >= 1 and mine.status == "open", "données affichées : 1 travail, des commandes, 1 commande perso")
+  local ok, err = pcall(ui.env.SlashCmdList.FOREVERCRAFTORDER, "nouvelle")
+  check(ok, "/fco nouvelle" .. (ok and "" or (" : " .. tostring(err))))
+  ui.ns.Chat.setTarget("addon")
+  advance(1)
+  ok, err = pcall(ui.ns.UI.show, "mine")
+  check(ok and ui.ns.db.settings.publishTo == "addon" and ui.ns.Channel.id() ~= nil, "choix « Canal de l'addon » dans le formulaire" .. (ok and "" or (" : " .. tostring(err))))
+  ui.ns.Chat.setTarget("trade")
+  check(ui.ns.db.settings.publishTo == "trade", "choix « Commerce » dans le formulaire")
+  ok, err = pcall(ui.env.SlashCmdList.FOREVERCRAFTORDER, "options")
+  check(ok, "/fco options (fenêtre d'options)" .. (ok and "" or (" : " .. tostring(err))))
+  ui.ns.db.settings.language = "EN"
+  for _, tab in ipairs({ "board", "mine", "jobs" }) do
+    ok, err = pcall(ui.ns.UI.show, tab)
+    check(ok, "onglet " .. tab .. " en anglais" .. (ok and "" or (" : " .. tostring(err))))
+  end
+  ok, err = pcall(ui.ns.Options.refresh)
+  check(ok, "options en anglais" .. (ok and "" or (" : " .. tostring(err))))
+end
+
+section("Bouton de la minimap")
+do
+  local ui = newClient("Mina", { ui = true })
+  local b = ui.ns.Minimap.frame()
+  check(b ~= nil and b.shown == true, "bouton affiché par défaut")
+  local r = b and math.sqrt(b.x * b.x + b.y * b.y) or 0
+  check(r > 70 and r < 80, "posé sur le bord de la minimap (rayon " .. math.floor(r) .. ")")
+  local ok, err = pcall(b.scripts.OnClick, b, "LeftButton")
+  check(ok, "clic gauche : la fenêtre s'ouvre" .. (ok and "" or (" : " .. tostring(err))))
+  ok, err = pcall(b.scripts.OnClick, b, "RightButton")
+  check(ok, "clic droit : les options s'ouvrent" .. (ok and "" or (" : " .. tostring(err))))
+  ok, err = pcall(b.scripts.OnEnter, b)
+  check(ok, "infobulle" .. (ok and "" or (" : " .. tostring(err))))
+  -- dragged to the right of the minimap: it slides to angle 0
+  b.scripts.OnDragStart(b)
+  ui.cursor[1], ui.cursor[2] = 650, 400
+  b.scripts.OnUpdate(b)
+  b.scripts.OnDragStop(b)
+  check(math.abs(ui.ns.db.settings.minimapAngle) < 0.01 and b.x > 70 and math.abs(b.y) < 0.01, "glissé à droite : angle 0 gardé dans les réglages")
+  check(b.scripts.OnUpdate == nil, "le glisser s'arrête au relâchement")
+  ui.env.SlashCmdList.FOREVERCRAFTORDER("minimap")
+  check(ui.ns.db.settings.minimapHide == true and b.shown == false, "/fco minimap le cache")
+  ui.env.SlashCmdList.FOREVERCRAFTORDER("minimap")
+  check(ui.ns.db.settings.minimapHide == false and b.shown == true, "/fco minimap le remontre")
+  ok, err = pcall(ui.ns.Options.refresh)
+  check(ok, "case de la minimap dans les options" .. (ok and "" or (" : " .. tostring(err))))
+  ui.online = false
+end
+
+section("Toutes les clés existent dans les deux langues")
+do
+  local L = alice.ns._LOCALES
+  local missing = {}
+  for k in pairs(L.FR) do if not L.EN[k] then missing[#missing + 1] = "EN:" .. k end end
+  for k in pairs(L.EN) do if not L.FR[k] then missing[#missing + 1] = "FR:" .. k end end
+  check(#missing == 0, "aucune clé manquante " .. table.concat(missing, " "))
+  -- every T("KEY") used in the code exists
+  local used = {}
+  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "UI.lua", "Options.lua", "Minimap.lua" }) do
+    local fh = assert(io.open(ADDON_DIR .. "/" .. file))
+    local src = fh:read("*a"); fh:close()
+    for key in src:gmatch("T%(\"([%w_]+)\"[,%)]") do used[key] = file end -- not "TAB_" .. t
+  end
+  local unknown = {}
+  for key, file in pairs(used) do if not L.FR[key] then unknown[#unknown + 1] = key .. " (" .. file .. ")" end end
+  check(#unknown == 0, "toutes les clés utilisées sont traduites " .. table.concat(unknown, " "))
+end
+
+io.write(("\n%d vérifications, %d échec(s)\n"):format(W.checks, W.failures))
+os.exit(W.failures == 0 and 0 or 1)

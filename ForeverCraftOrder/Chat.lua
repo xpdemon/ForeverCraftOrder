@@ -1,0 +1,147 @@
+-- ForeverCraftOrder - Chat: an order is published as an ordinary chat line.
+--
+-- The live realms do not let an addon post a chat line itself, so the addon puts the line
+-- into the chat box and the player's own Enter sends it. The line reads normally for
+-- everyone and ends in a short tag the addon parses (the same in every language):
+--   Cherche artisan : [Item] x2, compos fournies, pourboire 5 po <FCO:k3p9:2:1:5>
+--   LF crafter: [Item] x2, mats provided, tip 5g <FCO:k3p9:2:1:5>
+-- tag = <FCO:id:quantity:mats:tip>  (mats 0 none, 1 all, 2 part; tip in whole gold)
+-- Lines are read in every channel the player has joined, and in the guild.
+local ADDON, ns = ...
+
+local Chat = {}
+ns.Chat = Chat
+
+local TAG_PATTERN = "<FCO:(%w+):(%d+):(%d):(%d+)>"
+local TRADE_ZONE_CHANNEL = 2
+local TRADE_NAMES = { "commerce", "trade", "handel", "comercio", "commercio" }
+
+function Chat.tag(o)
+  return ("<FCO:%s:%d:%d:%d>"):format(o.id, o.qty, o.mats, o.tip)
+end
+
+function Chat.line(o)
+  local qty = o.qty > 1 and (" x" .. o.qty) or ""
+  local tip = o.tip > 0 and ns.T("GOLD", o.tip) or ns.T("NONE")
+  return ns.T("LINE", o.link or ("item:" .. o.itemID), qty, ns.matsText(o.mats), tip, Chat.tag(o))
+end
+
+-- The order a chat line carries, or nil.
+function Chat.parse(text)
+  text = ns.str(text)
+  if not text or not text:find("<FCO:", 1, true) then return nil end
+  local id, q, m, t = text:match(TAG_PATTERN)
+  if not id then return nil end
+  local itemID = tonumber(text:match("|Hitem:(%d+)"))
+  if not itemID then return nil end
+  q, m, t = tonumber(q), tonumber(m), tonumber(t)
+  if #id > 8 or q < 1 or q > ns.MAX_QTY or m > 2 or t > ns.MAX_TIP then return nil end
+  local link = text:match("(|c[^|]*|Hitem:.-|h|r)")
+  return { id = id, itemID = itemID, link = link, qty = q, mats = m, tip = t }
+end
+
+-- ---------------------------------------------------------------------------
+-- Where the line goes
+
+-- The Trade channel's number and name, or nil (it only exists in cities).
+function Chat.tradeChannel()
+  local info = C_ChatInfo and C_ChatInfo.GetChannelInfoFromIdentifier
+  for i = 1, 20 do
+    local id, name = GetChannelName(i)
+    name = ns.str(name)
+    if not ns.isSecret(id) and type(id) == "number" and id > 0 and name then
+      if type(info) == "function" then
+        local ok, c = pcall(info, name)
+        if ok and type(c) == "table" and not ns.isSecret(c.zoneChannelID) and c.zoneChannelID == TRADE_ZONE_CHANNEL then
+          return id, name
+        end
+      end
+      local low = name:lower()
+      for _, t in ipairs(TRADE_NAMES) do
+        if low:find(t, 1, true) then return id, name end
+      end
+    end
+  end
+end
+
+-- Label of the chosen place, for the form and the options.
+function Chat.targetLabel()
+  if ns.db.settings.publishTo == "addon" then return ns.T("TARGET_ADDON", ns.Channel.name()) end
+  return ns.T("TARGET_TRADE")
+end
+
+-- "trade" or "addon"; from a click, so the addon channel may be joined here.
+function Chat.setTarget(where)
+  ns.db.settings.publishTo = where == "addon" and "addon" or "trade"
+  if where == "addon" then
+    ns.Channel.join()
+    C_Timer.After(1, ns.refresh) -- the channel number shows once the server let us in
+  end
+  ns.refresh()
+end
+
+local function openBox(id, label, o)
+  local text = "/" .. id .. " " .. Chat.line(o)
+  local open = (ChatFrameUtil and ChatFrameUtil.OpenChat) or ChatFrame_OpenChat
+  if type(open) ~= "function" then
+    ns.say(ns.T("COPY_LINE", text))
+    return
+  end
+  -- a frame later: when called from a slash command the box empties itself right after
+  C_Timer.After(0, function() pcall(open, text, DEFAULT_CHAT_FRAME) end)
+  ns.say(ns.T("IN_BOX", label))
+end
+
+-- Puts the order's line in the chat box. The order goes "open" when its echo comes back.
+function Chat.publish(o)
+  if ns.db.settings.publishTo == "addon" then
+    local name = ns.Channel.name()
+    ns.Channel.join()
+    ns.Channel.whenJoined(function(id)
+      if id then openBox(id, id .. ". " .. name, o) else ns.say(ns.T("NO_ADDON_CHANNEL", name)) end
+    end, 5)
+    return true
+  end
+  local id, name = Chat.tradeChannel()
+  if not id then
+    ns.say(ns.T("NO_TRADE"))
+    return false
+  end
+  openBox(id, id .. ". " .. name, o)
+  return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Reading the lines
+
+-- arguments of the chat events: text, sender, ... and the sender's GUID 12th
+local function onLine(text, sender, guid)
+  local o = Chat.parse(text)
+  if not o then return end
+  sender = ns.normName(sender)
+  if not sender then return end
+  ns.debug("ligne", sender, o.id, ns.str(guid) or "?")
+  if ns.isMe(sender, guid) then
+    ns.Orders.onOwnEcho(o)
+  else
+    ns.Orders.onSeen(sender, o, "chat")
+  end
+end
+
+ns.on("CHAT_MSG_CHANNEL", function(text, sender, ...) onLine(text, sender, (select(10, ...))) end)
+ns.on("CHAT_MSG_GUILD", function(text, sender, ...) onLine(text, sender, (select(10, ...))) end)
+
+-- Option: other players' order lines stay out of the chat windows (they are in the list).
+do
+  local function filter(_, _, text, sender)
+    if not (ns.db and ns.db.settings.hideChatLines) then return false end
+    local s = ns.str(text)
+    if not s or not s:find("<FCO:", 1, true) then return false end
+    return ns.normName(sender) ~= ns.me()
+  end
+  local add = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or ChatFrame_AddMessageEventFilter
+  if type(add) == "function" then
+    pcall(add, "CHAT_MSG_CHANNEL", filter)
+    pcall(add, "CHAT_MSG_GUILD", filter)
+  end
+end

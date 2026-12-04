@@ -1,0 +1,52 @@
+name: Test, package and release
+
+# - On every push / pull request: run the offline simulation (tests/sim.lua).
+# - On a version tag (e.g. 0.3.0, or 0.3.0-beta1 for a beta): run the tests, then the
+#   BigWigs packager builds the zip, writes the version in the .toc (@project-version@),
+#   builds the changelog from the commits, attaches the zip to a GitHub release and
+#   uploads it to CurseForge (project id: "## X-Curse-Project-ID" in the .toc).
+#
+# Releasing is just:  .\release.ps1 0.3.0   (or: git tag 0.3.0; git push origin 0.3.0)
+#
+# Repository secret to create once: CF_API_TOKEN (CurseForge > My API Tokens).
+# Optional: WAGO_API_TOKEN, with "## X-Wago-ID" in the .toc, to publish on Wago too.
+
+on:
+  push:
+    branches: [main]
+    tags: ['[0-9]*']
+  pull_request:
+
+permissions:
+  contents: write   # the packager attaches the zip to the GitHub release
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: leafo/gh-actions-lua@v11
+        with:
+          luaVersion: "5.1"
+
+      - name: Offline simulation
+        run: lua tests/sim.lua
+
+  package:
+    needs: tests
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history: the changelog is built from the commits
+
+      # v2.7.0 is the first packager release that reads "## Interface: 16001" as
+      # WoW Forever (CurseForge game version 1.60.x), not as retail.
+      - name: Package and upload
+        uses: BigWigsMods/packager@v2.7.0
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }}
+          GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}

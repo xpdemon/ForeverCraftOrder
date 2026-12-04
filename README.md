@@ -1,0 +1,151 @@
+# Forever Craft Order
+
+Commandes de craft entre joueurs pour WoW Forever (client 16001), sur le modèle des commandes de retail :
+un client publie une commande (objet, quantité, compos fournies ou non, pourboire), les artisans qui ont
+l'addon la voient dans une liste et peuvent l'accepter, ce qui met les deux joueurs en relation.
+Interface en français ou en anglais.
+
+## Comment ça marche (et pourquoi comme ça)
+
+Sur les royaumes live de Forever, un addon **ne peut ni écrire dans le chat ni envoyer de messages cachés
+dans un canal** (`C_ChatInfo.AreOutgoingAddonChatMessagesRestricted`). Un message refusé peut faire exclure
+le compte du canal. Seuls les **chuchotements d'addon** (invisibles, d'un joueur à un autre) passent. D'où :
+
+| Étape | Comment |
+|---|---|
+| Publier | L'addon met une ligne lisible dans ta barre de chat, dans le canal choisi dans les options (Commerce ou canal de l'addon) ; **tu appuies sur Entrée**. Elle finit par une étiquette que l'addon lit : `<FCO:id:qté:compos:pourboire>`, identique en FR et en EN. |
+| Voir | Chaque addon lit ces lignes dans **tous** les canaux que son joueur a rejoints (et la guilde) et les range dans la liste. |
+| Accepter | Chuchotement d'addon au client. **Son** addon répond oui ou non : premier arrivé, premier servi. |
+| Se contacter | Boutons Chuchoter / Inviter. L'échange (objets, compos, pourboire) se fait à la main : échange direct ou courrier. |
+| Rattraper | À la connexion, l'addon demande aux 5 derniers utilisateurs croisés les commandes qu'ils connaissent. |
+| Tenir à jour | Tant que la liste est affichée, l'addon demande en silence aux propriétaires si leurs commandes tiennent toujours (10 questions/min au plus). Les commandes prises, annulées, ou dont le propriétaire est déconnecté disparaissent. |
+
+Une commande non republiée disparaît des listes après 60 min par défaut (bouton **Republier**).
+
+## Le canal de l'addon
+
+Un canal de discussion personnalisé, `ForeverCraftOrders` par défaut (modifiable dans les options).
+
+- **Rejoindre** : le jeu ne laisse un addon rejoindre un canal que sur un clic du joueur. L'addon le rejoint
+  donc à ton premier clic dans l'addon (ou `/fco`), si l'option « Rejoindre automatiquement » est cochée,
+  ou avec le bouton **Rejoindre** des options. Le jeu le rejoint ensuite tout seul à chaque connexion.
+- **Quitter** (options) : quitte le canal, coupe la connexion automatique et remet la publication sur Commerce.
+- **Refus** : si le canal est protégé par un mot de passe ou que le serveur te refuse (banni, muet...),
+  l'addon le dit, n'essaie plus pendant la session et ne tape jamais de mot de passe : change de nom de canal.
+- Le canal est un canal de discussion normal : les lignes de commande y sont visibles, et n'importe quel
+  joueur peut le rejoindre avec `/join ForeverCraftOrders`.
+
+## Options
+
+Échap > Options > AddOns > **Forever Craft Order**, ou bouton **Options** de la fenêtre, ou `/fco options`.
+
+- **Langue** : Français / English (par défaut, la langue du jeu)
+- **Publier les commandes dans** :
+  - le canal **Commerce** : toute la ville, y compris les joueurs sans l'addon (uniquement en ville) ;
+  - **uniquement le canal de l'addon** : les utilisateurs de l'addon, où qu'ils soient.
+  Le bouton « Publier dans » du formulaire change aussi ce choix.
+- **Canal de l'addon** : nom, Changer, Rejoindre / Quitter, état (n° du canal), connexion automatique
+- Masquer les commandes des autres dans le chat (elles restent dans la liste)
+- Sons et alertes
+- Bouton sur la minimap (clic gauche : fenêtre, clic droit : options, glisser : déplacer)
+- Durée de visibilité d'une commande non republiée : 30 / 60 / 120 / 240 min
+
+## Installation
+
+Déjà fait sur ce PC : `F:\World of Warcraft\_forever_\Interface\AddOns\ForeverCraftOrder` est un lien
+(jonction) vers `E:\projets\ForeverCraftOrder\ForeverCraftOrder`. Toute modification du projet est prise
+en compte au prochain `/reload` (un **nouveau fichier** demande de revenir à l'écran des personnages).
+
+Ailleurs : installer depuis CurseForge, ou copier le dossier `ForeverCraftOrder/` (celui qui contient
+le `.toc`) dans `Interface\AddOns\`. Depuis les sources, la version affichée est « dev » : le numéro
+n'existe que dans le tag git et le packager l'écrit dans le `.toc` publié.
+
+## Commandes
+
+- `/fco` (ou `/commandes`) : ouvre la fenêtre — aussi avec le bouton de la minimap et le menu des addons
+- `/fco nouvelle` (ou `/fco new`) : ouvre directement l'onglet de commande
+- `/fco options` : réglages
+- `/fco sync` : redemande les commandes connues aux autres utilisateurs
+- `/fco minimap` : affiche ou cache le bouton de la minimap
+- `/fco test` / `/fco test stop` : mode test avec un seul compte (voir plus bas)
+- `/fco debug` : affiche les messages échangés
+
+## Tester en jeu
+
+### Avec un seul compte : `/fco test`
+
+Deux commandes fictives de « Testeur Fictif » arrivent dans l'onglet Commandes : la 1re est confirmée
+quand tu l'acceptes, la 2e refusée (déjà prise). Tes commandes ouvertes sont prises par un artisan fictif
+après quelques secondes. Les messages vers le joueur fictif ne partent pas ; `/fco test stop` retire tout. Le test vérifie aussi qu'un
+chuchotement d'addon envoyé à soi-même revient bien (message dans le chat).
+
+### Avec deux comptes
+
+Il faut **deux personnages sur deux comptes** (ou un ami), les deux avec l'addon, dans la même ville.
+
+1. **Les deux** : `/fco` → message « Canal ForeverCraftOrders rejoint (n° X) ».
+2. **Artisan** : ouvrir sa fenêtre de métier une fois → message « N recettes connues enregistrées ».
+3. **Client** : `/fco nouvelle`, cliquer dans « Objet », shift-clic sur un objet que l'artisan sait faire
+   (ou taper son ID), régler compos et pourboire, **Publier**, puis **Entrée** dans le chat.
+   → l'onglet « Mes commandes » passe de « Pas encore publiée » à « Ouverte ».
+4. **Artisan** : la commande apparaît dans « Commandes » avec « Tu sais le faire » + un son. **Accepter**.
+   → l'artisan la voit dans « Mes travaux », le client reçoit une alerte « X accepte ta commande ».
+5. Tester **Chuchoter**, **Inviter**, puis **Terminée** côté client → l'artisan est prévenu, la ligne disparaît.
+6. Refaire la publication avec « Publier dans : canal ForeverCraftOrders », puis en anglais (options).
+7. Variantes : Abandonner (artisan), Annuler (client), un 3e joueur qui accepte une commande déjà prise,
+   `/reload` puis `/fco sync`, le client se déconnecte pendant que l'artisan regarde la liste.
+
+À noter pendant le test (`/fco debug` aide) :
+- la ligne part-elle bien avec l'Entrée, dans Commerce et dans le canal de l'addon ? Un message rouge du serveur ?
+- le canal de l'addon est-il rejoint au premier clic ? Est-il partagé entre Alliance et Horde ?
+- les chuchotements d'addon passent-ils entre les deux comptes (et entre factions, si possible) ?
+- l'onglet « Mes travaux » et les alertes arrivent-ils côté client et côté artisan ?
+- la fenêtre de métier remplit-elle bien les recettes (sinon : quel métier, quel message) ?
+- le panneau d'options apparaît-il dans Échap > Options > AddOns ?
+
+## Limites connues du prototype
+
+- Aucune garantie sur l'échange : rien n'empêche un joueur de ne pas payer ou de garder les compos.
+  Le courrier en contre-remboursement limite le risque.
+- Seuls les joueurs **connectés et dans le même canal** voient une publication en direct ; la synchro
+  et la republication compensent en partie.
+- Canal de l'addon : le premier joueur qui le crée en est le propriétaire et pourrait y mettre un mot de
+  passe ou bannir des joueurs (l'addon le détecte ; il faut alors changer de nom). D'après les notes de
+  l'addon LayerSwap, le jeu a déjà bloqué des comptes sur un canal personnalisé où passaient des messages
+  cachés d'addon ; ici seules des lignes tapées par les joueurs y passent, mais c'est à surveiller.
+- Les enchantements (pas d'objet fabriqué) ne sont pas encore gérés.
+- Les compos sont un simple mode (aucune / toutes / en partie), pas une liste détaillée.
+- La fenêtre de métier « classique » cache les recettes des catégories repliées lors de la lecture.
+
+## Publier une version
+
+Tout est automatique (même outil que XpAura : BigWigs packager, via GitHub Actions) :
+
+```powershell
+.\release.ps1 0.3.0
+```
+
+Le script vérifie que tout est commité et que la simulation passe, pousse `main` puis le tag `0.3.0`.
+GitHub Actions relance les tests, construit le zip (dossier `ForeverCraftOrder/` seul, sans les tests),
+écrit la version dans le `.toc`, génère le changelog à partir des commits, crée la release GitHub et
+envoie le fichier sur CurseForge pour le jeu Forever. Un tag `0.3.0-beta1` publie une bêta.
+
+Mis en place une fois pour toutes :
+- le projet CurseForge, son ID dans le `.toc` (`## X-Curse-Project-ID`) ;
+- le secret `CF_API_TOKEN` du dépôt GitHub (jeton créé sur CurseForge > My API Tokens).
+
+## Tests hors jeu
+
+Simulation de plusieurs clients (réseau, canaux et chat simulés, Lua 5.1) :
+
+```powershell
+& "C:\Program Files (x86)\Lua\5.1\lua.exe" tests\sim.lua
+```
+
+Elle couvre la lecture des lignes, publication/acceptation/premier arrivé, abandon, fin, usurpation,
+synchro, propriétaire hors ligne ou sans addon, limite de débit, vérification des listes, expiration,
+langue anglaise, canal de l'addon (connexion au clic, publication réservée à ses membres, quitter,
+renommer, refus, mot de passe), absence de Commerce, noms Forever (nom de famille, pas de royaume),
+mode test, fenêtre de métier classique, bouton de la minimap, traductions complètes, et la construction
+de l'interface et des options (avec de faux cadres : la mise en page réelle n'est vérifiable qu'en jeu).
+Elle tourne aussi sur GitHub à chaque push.

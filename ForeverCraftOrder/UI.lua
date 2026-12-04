@@ -1,0 +1,487 @@
+-- ForeverCraftOrder - UI: one window, three tabs.
+--   board  other players' open orders (accept, whisper)
+--   mine   the order form and this character's orders
+--   jobs   orders this character accepted
+-- Every text is set in UI.refresh, so a language change shows at once.
+local ADDON, ns = ...
+
+local UI = {}
+ns.UI = UI
+
+local T = function(...) return ns.T(...) end
+local W, H, ROW_H = 640, 480, 44
+local frame, scroll, content, emptyText, statusText, title, optionsButton
+local TABS = { "board", "mine", "jobs" }
+local LIST_TOP = { board = -88, mine = -150, jobs = -60 }
+local tabButtons, rows, form = {}, {}, {}
+local current = "board"
+local matsMode = 0
+local requested = {}
+
+-- ---------------------------------------------------------------------------
+-- helpers
+
+local function whisper(name)
+  local f = (ChatFrameUtil and ChatFrameUtil.SendTell) or ChatFrame_SendTell
+  if type(f) == "function" then pcall(f, name, DEFAULT_CHAT_FRAME) end
+end
+
+local function invite(name)
+  local f = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
+  if type(f) == "function" then pcall(f, name) end
+end
+
+local function itemText(id, link)
+  link = link or ns.itemLink(id)
+  if link then return link end
+  if id and not requested[id] then
+    requested[id] = true
+    ns.loadItem(id, ns.refresh)
+  end
+  return "|cff888888" .. T("ITEM_LOADING", tostring(id)) .. "|r"
+end
+
+local function detailText(o)
+  return T("DETAIL", o.qty or 1, ns.matsText(o.mats), ns.goldText(o.tip))
+end
+
+-- Every click in the window is a hardware event: the one moment the addon channel may be joined.
+local function clicked(fn)
+  return function(...)
+    ns.Channel.maybeAutoJoin()
+    return fn(...)
+  end
+end
+
+local function makeButton(parent, w, text)
+  local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+  b:SetSize(w, 22)
+  b:SetText(text or "")
+  return b
+end
+
+local function makeLabel(parent, text, font)
+  local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontNormalSmall")
+  fs:SetText(text or "")
+  return fs
+end
+
+local function makeBox(parent, w, numeric)
+  local e = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+  e:SetSize(w, 20)
+  e:SetAutoFocus(false)
+  if numeric then e:SetNumeric(true) end
+  e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  return e
+end
+
+-- A radio button with its label; the label is clickable too (see fitRadio).
+local function makeRadio(parent, onClick)
+  local r = CreateFrame("CheckButton", nil, parent, "UIRadioButtonTemplate")
+  r:SetSize(16, 16)
+  r.label = makeLabel(parent, "", "GameFontHighlightSmall")
+  r.label:SetPoint("LEFT", r, "RIGHT", 4, 0)
+  r:SetScript("OnClick", clicked(onClick))
+  return r
+end
+
+local function fitRadio(r, text, checked)
+  r.label:SetText(text)
+  r:SetChecked(checked)
+  r:SetHitRectInsets(0, -((r.label:GetStringWidth() or 0) + 6), 0, 0)
+end
+
+local function makeCheck(parent, onClick)
+  local c = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+  c:SetSize(24, 24)
+  c.label = makeLabel(parent, "", "GameFontHighlightSmall")
+  c.label:SetPoint("LEFT", c, "RIGHT", 2, 0)
+  c:SetScript("OnClick", clicked(onClick))
+  return c
+end
+
+-- ---------------------------------------------------------------------------
+-- rows
+
+local function getRow(i)
+  if rows[i] then return rows[i] end
+  local r = CreateFrame("Frame", nil, content)
+  r:SetHeight(ROW_H)
+  r:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
+  r:SetPoint("RIGHT", content, "RIGHT", 0, 0)
+  local bg = r:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:SetColorTexture(1, 1, 1, i % 2 == 0 and 0.05 or 0.02)
+  r.icon = r:CreateTexture(nil, "ARTWORK")
+  r.icon:SetSize(34, 34)
+  r.icon:SetPoint("LEFT", 4, 0)
+  r.name = r:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 8, 1)
+  r.detail = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  r.detail:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2)
+  r.meta = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  r.meta:SetPoint("TOPLEFT", r.detail, "BOTTOMLEFT", 0, -2)
+  for _, fs in ipairs({ r.name, r.detail, r.meta }) do
+    fs:SetWidth(280)
+    fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false)
+  end
+  r.buttons = {}
+  for b = 1, 3 do
+    local btn = makeButton(r, 82)
+    if b == 1 then btn:SetPoint("RIGHT", r, "RIGHT", -4, 0)
+    else btn:SetPoint("RIGHT", r.buttons[b - 1], "LEFT", -2, 0) end
+    r.buttons[b] = btn
+  end
+  r:EnableMouse(true)
+  r:SetScript("OnEnter", function(self)
+    if not self.itemID then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetItemByID(self.itemID)
+    GameTooltip:Show()
+  end)
+  r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  rows[i] = r
+  return r
+end
+
+-- d = { itemID, name, detail, meta, actions = { {label, fn, disabled}, ... } } (actions right to left)
+local function setRow(r, d)
+  r.itemID = d.itemID
+  r.icon:SetTexture(ns.itemIcon(d.itemID))
+  r.name:SetText(d.name)
+  r.detail:SetText(d.detail)
+  r.meta:SetText(d.meta)
+  for b = 1, 3 do
+    local btn, a = r.buttons[b], d.actions[b]
+    if a then
+      btn:SetText(a.label)
+      btn:SetScript("OnClick", clicked(a.fn))
+      btn:SetEnabled(not a.disabled)
+      btn:Show()
+    else
+      btn:Hide()
+    end
+  end
+  r:Show()
+end
+
+-- ---------------------------------------------------------------------------
+-- the three lists
+
+local function boardData()
+  local only = ns.db.settings.onlyCraftable
+  local filter = only and function(s) return ns.Recipes.canCraft(s.itemID) == true end or nil
+  local out = {}
+  for _, s in ipairs(ns.Orders.board(filter)) do
+    local k = ns.Orders.key(s.owner, s.id)
+    local can = ns.Recipes.canCraft(s.itemID)
+    local craft = can == true and ("   |cff40ff40" .. T("CAN_CRAFT") .. "|r")
+      or (can == false and ("   |cff888888" .. T("CANT_CRAFT") .. "|r") or "")
+    out[#out + 1] = {
+      itemID = s.itemID,
+      name = itemText(s.itemID, s.link),
+      detail = detailText(s) .. craft,
+      meta = ns.shortName(s.owner) .. " · " .. ns.ageText(s.postedAt) .. (s.via == "sync" and (" · " .. T("RELAYED")) or "")
+        .. (s.via == "test" and (" · |cffff80ff" .. T("TEST_TAG") .. "|r") or ""),
+      actions = {
+        { label = s.state == "pending" and T("WAITING") or T("ACCEPT"), disabled = s.state == "pending",
+          fn = function() ns.Orders.accept(k) end },
+        { label = T("WHISPER"), fn = function() whisper(s.owner) end },
+      },
+    }
+  end
+  local empty = "EMPTY_BOARD"
+  if only then empty = #ns.Recipes.professions() == 0 and "EMPTY_BOARD_NOPROF" or "EMPTY_BOARD_ONLY" end
+  return out, T(empty)
+end
+
+local function mineData()
+  local out = {}
+  for _, o in ipairs(ns.Orders.ownList()) do
+    local id = o.id
+    local meta, actions
+    if o.status == "draft" then
+      meta = T("ST_DRAFT")
+      actions = {
+        { label = T("PUBLISH"), fn = function() ns.Orders.republish(id) end },
+        { label = T("CANCEL"), fn = function() ns.Orders.cancel(id) end },
+      }
+    elseif o.status == "taken" then
+      meta = T("ST_TAKEN", ns.shortName(o.taker), ns.ageText(o.takenAt))
+      actions = {
+        { label = T("DONE_BTN"), fn = function() ns.Orders.complete(id) end },
+        { label = T("WHISPER"), fn = function() whisper(o.taker) end },
+        { label = T("CANCEL"), fn = function() ns.Orders.cancel(id) end },
+      }
+    else
+      meta = T("ST_OPEN", ns.ageText(o.postedAt)) .. (ns.Orders.isExpired(o) and T("ST_EXPIRED") or "")
+      actions = {
+        { label = T("REPUBLISH"), fn = function() ns.Orders.republish(id) end },
+        { label = T("CANCEL"), fn = function() ns.Orders.cancel(id) end },
+      }
+    end
+    out[#out + 1] = { itemID = o.itemID, name = itemText(o.itemID, o.link), detail = detailText(o), meta = meta, actions = actions }
+  end
+  return out, T("EMPTY_MINE")
+end
+
+local function jobsData()
+  local out = {}
+  for _, s in ipairs(ns.Orders.jobs()) do
+    local k = ns.Orders.key(s.owner, s.id)
+    out[#out + 1] = {
+      itemID = s.itemID,
+      name = itemText(s.itemID, s.link),
+      detail = detailText(s),
+      meta = T("JOB_META", ns.shortName(s.owner), ns.ageText(s.acceptedAt)),
+      actions = {
+        { label = T("WHISPER"), fn = function() whisper(s.owner) end },
+        { label = T("INVITE"), fn = function() invite(s.owner) end },
+        { label = T("GIVE_UP"), fn = function() ns.Orders.release(k) end },
+      },
+    }
+  end
+  return out, T("EMPTY_JOBS")
+end
+
+local DATA = { board = boardData, mine = mineData, jobs = jobsData }
+
+-- ---------------------------------------------------------------------------
+-- order form (mine)
+
+local function refreshForm()
+  form.l1:SetText(T("F_ITEM"))
+  form.l2:SetText(T("F_QTY"))
+  form.l3:SetText(T("F_TIP"))
+  form.matsLabel:SetText(T("F_MATS_LABEL"))
+  for m = 0, 2 do fitRadio(form.mats[m], ns.matsText(m), matsMode == m) end
+  form.targetLabel:SetText(T("F_TARGET_LABEL"))
+  local toAddon = ns.db.settings.publishTo == "addon"
+  local tradeText = T("F_TARGET_TRADE") .. (ns.Chat.tradeChannel() and "" or ("|cff888888" .. T("F_TRADE_OFF") .. "|r"))
+  local chID = ns.Channel.id()
+  local addonText = T("F_TARGET_ADDON", ns.Channel.name())
+    .. (chID and (" |cff888888(" .. chID .. ")|r") or ("|cff888888" .. T("F_ADDON_OFF") .. "|r"))
+  fitRadio(form.toTrade, tradeText, not toAddon)
+  fitRadio(form.toAddon, addonText, toAddon)
+  form.publish:SetText(T("PUBLISH"))
+  local id = ns.itemIDFromText(form.item:GetText())
+  form.preview:SetTexture(id and ns.itemIcon(id) or nil)
+end
+
+local function publish()
+  local id = ns.itemIDFromText(form.item:GetText())
+  if not id then ns.say(T("F_NEED_ITEM")); return end
+  local qty = tonumber(form.qty:GetText()) or 1
+  local tip = tonumber(form.tip:GetText()) or 0
+  if ns.db.settings.publishTo == "addon" then ns.Channel.join() end -- now, while we have the click
+  ns.loadItem(id, function()
+    local link = ns.itemLink(id)
+    if not link then ns.say(T("F_NOT_FOUND", id)); return end
+    local o, err = ns.Orders.create(id, link, qty, matsMode, tip)
+    if not o then ns.say(T("F_FAILED", err)); return end
+    form.item:SetText("")
+    form.qty:SetText("1")
+  end)
+end
+
+local function itemFromCursor(self)
+  if not GetCursorInfo then return end
+  local kind, id, link = GetCursorInfo()
+  if kind == "item" then
+    self:SetText(link or tostring(id))
+    ClearCursor()
+  end
+end
+
+local function buildForm()
+  local p = CreateFrame("Frame", nil, frame)
+  p:SetPoint("TOPLEFT", 14, -56)
+  p:SetPoint("TOPRIGHT", -14, -56)
+  p:SetHeight(88)
+  form.panel = p
+
+  form.l1 = makeLabel(p)
+  form.l1:SetPoint("TOPLEFT", 0, -4)
+  form.item = makeBox(p, 240)
+  form.item:SetPoint("LEFT", form.l1, "RIGHT", 12, 0)
+  form.item:SetScript("OnTextChanged", refreshForm)
+  form.item:SetScript("OnReceiveDrag", itemFromCursor)
+  form.item:SetScript("OnMouseUp", itemFromCursor)
+  form.item:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText(T("F_ITEM_TT_TITLE"))
+    GameTooltip:AddLine(T("F_ITEM_TT"), 1, 1, 1)
+    GameTooltip:Show()
+  end)
+  form.item:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  form.preview = p:CreateTexture(nil, "ARTWORK")
+  form.preview:SetSize(20, 20)
+  form.preview:SetPoint("LEFT", form.item, "RIGHT", 4, 0)
+
+  form.l2 = makeLabel(p)
+  form.l2:SetPoint("LEFT", form.preview, "RIGHT", 14, 0)
+  form.qty = makeBox(p, 36, true)
+  form.qty:SetPoint("LEFT", form.l2, "RIGHT", 8, 0)
+  form.qty:SetText("1")
+
+  form.l3 = makeLabel(p)
+  form.l3:SetPoint("LEFT", form.qty, "RIGHT", 14, 0)
+  form.tip = makeBox(p, 56, true)
+  form.tip:SetPoint("LEFT", form.l3, "RIGHT", 8, 0)
+  form.tip:SetText("0")
+
+  -- mats: three visible choices
+  form.matsLabel = makeLabel(p)
+  form.matsLabel:SetPoint("LEFT", p, "TOPLEFT", 0, -36)
+  form.mats = {}
+  for m = 0, 2 do
+    local r = makeRadio(p, function() matsMode = m; refreshForm() end)
+    if m == 0 then r:SetPoint("LEFT", p, "TOPLEFT", 100, -36)
+    else r:SetPoint("LEFT", form.mats[m - 1].label, "RIGHT", 18, 0) end
+    form.mats[m] = r
+  end
+
+  -- where the line goes: two visible choices
+  form.targetLabel = makeLabel(p)
+  form.targetLabel:SetPoint("LEFT", p, "TOPLEFT", 0, -62)
+  form.toTrade = makeRadio(p, function() ns.Chat.setTarget("trade") end)
+  form.toTrade:SetPoint("LEFT", p, "TOPLEFT", 100, -62)
+  form.toAddon = makeRadio(p, function() ns.Chat.setTarget("addon") end)
+  form.toAddon:SetPoint("LEFT", form.toTrade.label, "RIGHT", 18, 0)
+
+  form.publish = makeButton(p, 120)
+  form.publish:SetPoint("RIGHT", p, "TOPRIGHT", 0, -36)
+  form.publish:SetScript("OnClick", clicked(publish))
+
+  -- shift-click on an item while our box has the focus puts its link there
+  local function onInsert(text)
+    if form.item:HasFocus() and type(text) == "string" and text:find("|Hitem:", 1, true) then
+      form.item:SetText(text)
+    end
+  end
+  if ChatFrameUtil and type(ChatFrameUtil.InsertLink) == "function" then hooksecurefunc(ChatFrameUtil, "InsertLink", onInsert) end
+  if type(ChatEdit_InsertLink) == "function" then hooksecurefunc("ChatEdit_InsertLink", onInsert) end
+end
+
+-- ---------------------------------------------------------------------------
+-- window
+
+local function build()
+  frame = CreateFrame("Frame", "ForeverCraftOrderFrame", UIParent, "BasicFrameTemplateWithInset")
+  frame:SetSize(W, H)
+  frame:SetPoint("CENTER")
+  frame:SetFrameStrata("HIGH")
+  frame:SetClampedToScreen(true)
+  frame:SetMovable(true)
+  frame:EnableMouse(true)
+  frame:RegisterForDrag("LeftButton")
+  frame:SetScript("OnDragStart", frame.StartMoving)
+  frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+  frame:SetScript("OnShow", function() UI.refresh() end)
+  frame:Hide()
+  table.insert(UISpecialFrames, "ForeverCraftOrderFrame")
+
+  title = makeLabel(frame, "", "GameFontHighlight")
+  title:SetPoint("TOP", 0, -5)
+
+  local prev
+  for _, t in ipairs(TABS) do
+    local b = makeButton(frame, 150)
+    if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", 14, -28) end
+    b:SetScript("OnClick", clicked(function() current = t; UI.refresh() end))
+    tabButtons[t] = b
+    prev = b
+  end
+  optionsButton = makeButton(frame, 100)
+  optionsButton:SetPoint("TOPRIGHT", -14, -28)
+  optionsButton:SetScript("OnClick", clicked(function() ns.Options.open() end))
+
+  -- board options
+  form.board = CreateFrame("Frame", nil, frame)
+  form.board:SetPoint("TOPLEFT", 12, -56)
+  form.board:SetPoint("TOPRIGHT", -12, -56)
+  form.board:SetHeight(28)
+  form.only = makeCheck(form.board, function(self)
+    ns.db.settings.onlyCraftable = self:GetChecked() and true or false
+    UI.refresh()
+  end)
+  form.only:SetPoint("TOPLEFT", 0, 0)
+  form.sync = makeButton(form.board, 120)
+  form.sync:SetPoint("TOPRIGHT", 0, -1)
+  form.sync:SetScript("OnClick", clicked(function() ns.Orders.requestSync(true) end))
+
+  buildForm()
+
+  scroll = CreateFrame("ScrollFrame", nil, frame, "UIPanelScrollFrameTemplate")
+  scroll:SetPoint("BOTTOMRIGHT", -32, 34)
+  content = CreateFrame("Frame", nil, scroll)
+  content:SetSize(W - 50, 10)
+  scroll:SetScrollChild(content)
+
+  emptyText = makeLabel(frame, "", "GameFontDisable")
+  emptyText:SetPoint("CENTER", scroll, "CENTER", 0, 0)
+  emptyText:SetWidth(W - 80)
+
+  statusText = makeLabel(frame, "", "GameFontDisableSmall")
+  statusText:SetPoint("BOTTOMLEFT", 16, 14)
+  statusText:SetPoint("BOTTOMRIGHT", -16, 14)
+  statusText:SetJustifyH("LEFT")
+end
+
+function UI.refresh()
+  if not (frame and frame:IsShown() and ns.char) then return end
+  if current ~= "mine" then ns.Orders.verifyBoard() end -- answers come back through ns.refresh
+
+  title:SetText(T("TITLE"))
+  optionsButton:SetText(T("OPTIONS"))
+  form.only.label:SetText(T("ONLY_CRAFTABLE"))
+  form.sync:SetText(T("SYNC"))
+
+  local counts = { board = #ns.Orders.board(), mine = #ns.Orders.ownList(), jobs = #ns.Orders.jobs() }
+  for t, b in pairs(tabButtons) do
+    b:SetText(T("TAB_" .. t) .. " (" .. counts[t] .. ")")
+    if t == current then b:LockHighlight() else b:UnlockHighlight() end
+  end
+
+  form.board:SetShown(current == "board")
+  form.panel:SetShown(current == "mine")
+  form.only:SetChecked(ns.db.settings.onlyCraftable)
+  if current == "mine" then refreshForm() end
+
+  scroll:ClearAllPoints()
+  scroll:SetPoint("TOPLEFT", 12, LIST_TOP[current])
+  scroll:SetPoint("BOTTOMRIGHT", -32, 34)
+
+  local data, empty = DATA[current]()
+  for i, d in ipairs(data) do setRow(getRow(i), d) end
+  for i = #data + 1, #rows do rows[i]:Hide() end
+  content:SetHeight(math.max(10, #data * ROW_H))
+  emptyText:SetText(#data == 0 and empty or "")
+
+  local status
+  if current == "mine" then
+    status = T("STATUS_MINE", counts.mine, ns.MAX_OWN, ns.db.settings.expireMinutes)
+  else
+    local profs = ns.Recipes.professions()
+    status = #profs > 0 and T("STATUS_PROFS", table.concat(profs, ", ")) or T("STATUS_NOPROF")
+  end
+  statusText:SetText(status)
+end
+
+-- Both come from a slash command or a click: the addon channel may be joined here.
+function UI.toggle()
+  ns.Channel.maybeAutoJoin()
+  if not frame then build() end
+  frame:SetShown(not frame:IsShown())
+end
+
+-- Opens the window on a tab ("board", "mine" or "jobs").
+function UI.show(tab)
+  ns.Channel.maybeAutoJoin()
+  if not frame then build() end
+  if tab and DATA[tab] then current = tab end
+  frame:Show()
+  UI.refresh()
+end

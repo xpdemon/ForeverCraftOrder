@@ -1,0 +1,20 @@
+# Outils / config locale (ne pas publier)
+.claude/
+CLAUDE.md
+*.code-workspace
+.vscode/
+.idea/
+
+# Sortie du packager en local
+.release/
+
+# Artefacts OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Sauvegardes / temporaires
+*.bak
+*.tmp
+*~
+*.orig

@@ -1,0 +1,19 @@
+# BigWigs packager configuration (same tool as XpAura).
+# The addon lives in the ForeverCraftOrder/ subfolder (the one holding the .toc):
+# it is moved to the root of the zip, and the dev-only files stay out.
+package-as: ForeverCraftOrder
+
+enable-nolib-creation: no
+
+move-folders:
+  ForeverCraftOrder/ForeverCraftOrder: ForeverCraftOrder
+
+ignore:
+  - README.md
+  - CHANGELOG.md
+  - tests
+  - docs
+  - release.ps1
+  - .gitignore
+  - .gitattributes
+  - .github
