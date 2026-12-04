@@ -22,6 +22,14 @@ le compte du canal. Seuls les **chuchotements d'addon** (invisibles, d'un joueur
 
 Une commande non republiée disparaît des listes après 60 min par défaut (bouton **Republier**).
 
+**Enchantements** : une commande peut demander un enchantement au lieu d'un objet. Dans le champ
+« Objet ou enchant. », shift-clic sur l'enchantement dans le métier d'un enchanteur (un lien
+[Enchantement] posté dans le chat ouvre sa fenêtre) ou sur un lien d'enchantement dans le chat, ou
+`enchant:ID`. L'artisan voit « Tu sais le faire » s'il connaît l'enchantement.
+
+**Mises à jour** : chaque message de l'addon porte sa version. Si un autre joueur a une version plus
+récente, l'addon le dit une fois par session (et aux connexions suivantes jusqu'à la mise à jour).
+
 ## Le canal de l'addon
 
 Un canal de discussion personnalisé, `ForeverCraftOrders` par défaut (modifiable dans les options).
@@ -113,9 +121,10 @@ Il faut **deux personnages sur deux comptes** (ou un ami), les deux avec l'addon
   passe ou bannir des joueurs (l'addon le détecte ; il faut alors changer de nom). D'après les notes de
   l'addon LayerSwap, le jeu a déjà bloqué des comptes sur un canal personnalisé où passaient des messages
   cachés d'addon ; ici seules des lignes tapées par les joueurs y passent, mais c'est à surveiller.
-- Les enchantements (pas d'objet fabriqué) ne sont pas encore gérés.
 - Les compos sont un simple mode (aucune / toutes / en partie), pas une liste détaillée.
-- La fenêtre de métier « classique » cache les recettes des catégories repliées lors de la lecture.
+- Les catégories repliées de la fenêtre de métier sont lues (l'addon les ouvre le temps de la lecture
+  puis les referme), mais pas les recettes masquées par un filtre de la fenêtre (recherche, « composants
+  disponibles ») : retire le filtre une fois pour qu'elles soient enregistrées.
 
 ## Publier une version
 
@@ -146,6 +155,7 @@ Elle couvre la lecture des lignes, publication/acceptation/premier arrivé, aban
 synchro, propriétaire hors ligne ou sans addon, limite de débit, vérification des listes, expiration,
 langue anglaise, canal de l'addon (connexion au clic, publication réservée à ses membres, quitter,
 renommer, refus, mot de passe), absence de Commerce, noms Forever (nom de famille, pas de royaume),
-mode test, fenêtre de métier classique, bouton de la minimap, traductions complètes, et la construction
+mode test, fenêtre de métier classique et catégories repliées, enchantements, annonce de version,
+bouton de la minimap, traductions complètes, et la construction
 de l'interface et des options (avec de faux cadres : la mise en page réelle n'est vérifiable qu'en jeu).
 Elle tourne aussi sur GitHub à chaque push.

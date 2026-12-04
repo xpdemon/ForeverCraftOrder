@@ -31,7 +31,8 @@ local function invite(name)
   if type(f) == "function" then pcall(f, name) end
 end
 
-local function itemText(id, link)
+local function itemText(id, link, spellID)
+  if spellID then return link or ns.spellLink(spellID) or ("|cff888888" .. T("ENCHANT_ID", spellID) .. "|r") end
   link = link or ns.itemLink(id)
   if link then return link end
   if id and not requested[id] then
@@ -136,9 +137,9 @@ local function getRow(i)
   end
   r:EnableMouse(true)
   r:SetScript("OnEnter", function(self)
-    if not self.itemID then return end
+    if not (self.itemID or self.spellID) then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetItemByID(self.itemID)
+    if self.spellID then GameTooltip:SetSpellByID(self.spellID) else GameTooltip:SetItemByID(self.itemID) end
     GameTooltip:Show()
   end)
   r:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -146,10 +147,10 @@ local function getRow(i)
   return r
 end
 
--- d = { itemID, name, detail, meta, actions = { {label, fn, disabled}, ... } } (actions right to left)
+-- d = { itemID or spellID, name, detail, meta, actions = { {label, fn, disabled}, ... } } (actions right to left)
 local function setRow(r, d)
-  r.itemID = d.itemID
-  r.icon:SetTexture(ns.itemIcon(d.itemID))
+  r.itemID, r.spellID = d.itemID, d.spellID
+  r.icon:SetTexture(ns.craftIcon(d))
   r.name:SetText(d.name)
   r.detail:SetText(d.detail)
   r.meta:SetText(d.meta)
@@ -172,16 +173,16 @@ end
 
 local function boardData()
   local only = ns.db.settings.onlyCraftable
-  local filter = only and function(s) return ns.Recipes.canCraft(s.itemID) == true end or nil
+  local filter = only and function(s) return ns.Recipes.canCraft(s.itemID, s.spellID) == true end or nil
   local out = {}
   for _, s in ipairs(ns.Orders.board(filter)) do
     local k = ns.Orders.key(s.owner, s.id)
-    local can = ns.Recipes.canCraft(s.itemID)
+    local can = ns.Recipes.canCraft(s.itemID, s.spellID)
     local craft = can == true and ("   |cff40ff40" .. T("CAN_CRAFT") .. "|r")
       or (can == false and ("   |cff888888" .. T("CANT_CRAFT") .. "|r") or "")
     out[#out + 1] = {
-      itemID = s.itemID,
-      name = itemText(s.itemID, s.link),
+      itemID = s.itemID, spellID = s.spellID,
+      name = itemText(s.itemID, s.link, s.spellID),
       detail = detailText(s) .. craft,
       meta = ns.shortName(s.owner) .. " · " .. ns.ageText(s.postedAt) .. (s.via == "sync" and (" · " .. T("RELAYED")) or "")
         .. (s.via == "test" and (" · |cffff80ff" .. T("TEST_TAG") .. "|r") or ""),
@@ -222,7 +223,8 @@ local function mineData()
         { label = T("CANCEL"), fn = function() ns.Orders.cancel(id) end },
       }
     end
-    out[#out + 1] = { itemID = o.itemID, name = itemText(o.itemID, o.link), detail = detailText(o), meta = meta, actions = actions }
+    out[#out + 1] = { itemID = o.itemID, spellID = o.spellID, name = itemText(o.itemID, o.link, o.spellID),
+      detail = detailText(o), meta = meta, actions = actions }
   end
   return out, T("EMPTY_MINE")
 end
@@ -232,8 +234,8 @@ local function jobsData()
   for _, s in ipairs(ns.Orders.jobs()) do
     local k = ns.Orders.key(s.owner, s.id)
     out[#out + 1] = {
-      itemID = s.itemID,
-      name = itemText(s.itemID, s.link),
+      itemID = s.itemID, spellID = s.spellID,
+      name = itemText(s.itemID, s.link, s.spellID),
       detail = detailText(s),
       meta = T("JOB_META", ns.shortName(s.owner), ns.ageText(s.acceptedAt)),
       actions = {
@@ -266,23 +268,39 @@ local function refreshForm()
   fitRadio(form.toTrade, tradeText, not toAddon)
   fitRadio(form.toAddon, addonText, toAddon)
   form.publish:SetText(T("PUBLISH"))
-  local id = ns.itemIDFromText(form.item:GetText())
-  form.preview:SetTexture(id and ns.itemIcon(id) or nil)
+  local craft = ns.craftFromText(form.item:GetText())
+  form.preview:SetTexture(craft and ns.craftIcon(craft) or nil)
+end
+
+local function done()
+  form.item:SetText("")
+  form.qty:SetText("1")
 end
 
 local function publish()
-  local id = ns.itemIDFromText(form.item:GetText())
-  if not id then ns.say(T("F_NEED_ITEM")); return end
+  local text = form.item:GetText()
+  local craft = ns.craftFromText(text)
+  if not craft then ns.say(T("F_NEED_ITEM")); return end
   local qty = tonumber(form.qty:GetText()) or 1
   local tip = tonumber(form.tip:GetText()) or 0
   if ns.db.settings.publishTo == "addon" then ns.Channel.join() end -- now, while we have the click
+  if craft.spellID then
+    -- the game's own link: the one shift-clicked into the box, else GetSpellLink's
+    local link = ns.linkInText(text)
+    if not (link and ns.craftFromText(link).spellID == craft.spellID) then link = ns.spellLink(craft.spellID) end
+    if not link then ns.say(T("F_NOT_FOUND", craft.spellID)); return end
+    local o, err = ns.Orders.create(nil, link, qty, matsMode, tip, craft.spellID)
+    if not o then ns.say(T("F_FAILED", err)); return end
+    done()
+    return
+  end
+  local id = craft.itemID
   ns.loadItem(id, function()
     local link = ns.itemLink(id)
     if not link then ns.say(T("F_NOT_FOUND", id)); return end
     local o, err = ns.Orders.create(id, link, qty, matsMode, tip)
     if not o then ns.say(T("F_FAILED", err)); return end
-    form.item:SetText("")
-    form.qty:SetText("1")
+    done()
   end)
 end
 
@@ -304,7 +322,7 @@ local function buildForm()
 
   form.l1 = makeLabel(p)
   form.l1:SetPoint("TOPLEFT", 0, -4)
-  form.item = makeBox(p, 240)
+  form.item = makeBox(p, 200)
   form.item:SetPoint("LEFT", form.l1, "RIGHT", 12, 0)
   form.item:SetScript("OnTextChanged", refreshForm)
   form.item:SetScript("OnReceiveDrag", itemFromCursor)
@@ -355,9 +373,10 @@ local function buildForm()
   form.publish:SetPoint("RIGHT", p, "TOPRIGHT", 0, -36)
   form.publish:SetScript("OnClick", clicked(publish))
 
-  -- shift-click on an item while our box has the focus puts its link there
+  -- shift-click on an item or an enchant while our box has the focus puts its link there
   local function onInsert(text)
-    if form.item:HasFocus() and type(text) == "string" and text:find("|Hitem:", 1, true) then
+    if form.item:HasFocus() and type(text) == "string"
+       and (text:find("|Hitem:", 1, true) or text:find("|Henchant:", 1, true) or text:find("|Hspell:", 1, true)) then
       form.item:SetText(text)
     end
   end

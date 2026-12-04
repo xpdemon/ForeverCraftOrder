@@ -15,6 +15,9 @@
 --   P:id                 owner -> viewer    yes (else N, or K for the order's own crafter)
 --   S                    anyone -> peer     send me the orders you know
 --   O:id:owner:item:qty:mats:tip:postedAt   peer -> asker, one known order
+--                        (item is an item ID, or "e" .. spell ID for an enchant)
+--
+-- Every message ends with ":v<version>" (added and removed by Comm).
 --
 -- The owner cannot tell everyone that an order was taken or cancelled (no broadcast on the
 -- live realms), so a viewer asks (Q) while the board is on screen; an owner who went
@@ -86,16 +89,17 @@ function Orders.activeOwnCount()
   return n
 end
 
--- Returns the new order, or nil and the reason.
-function Orders.create(itemID, link, qty, mats, tip)
+-- Returns the new order, or nil and the reason. An enchant: itemID nil, spellID given.
+function Orders.create(itemID, link, qty, mats, tip, spellID)
   qty, mats, tip = tonumber(qty) or 1, tonumber(mats) or 0, math.floor(tonumber(tip) or 0)
-  if not itemID or not link then return nil, ns.T("ERR_ITEM") end
+  if spellID then itemID = nil end
+  if not (itemID or spellID) or not link then return nil, ns.T("ERR_ITEM") end
   if qty < 1 or qty > ns.MAX_QTY then return nil, ns.T("ERR_QTY") end
   if mats < 0 or mats > 2 then return nil, ns.T("ERR_MATS") end
   if tip < 0 or tip > ns.MAX_TIP then return nil, ns.T("ERR_TIP") end
   if Orders.activeOwnCount() >= ns.MAX_OWN then return nil, ns.T("ERR_MAX", ns.MAX_OWN) end
   local o = {
-    id = newId(), owner = ns.me(), itemID = itemID, link = link,
+    id = newId(), owner = ns.me(), itemID = itemID, spellID = spellID, link = link,
     qty = qty, mats = mats, tip = tip, status = "draft", createdAt = ns.now(),
   }
   own()[o.id] = o
@@ -141,7 +145,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Other players' orders
 
--- p: { id, itemID, link, qty, mats, tip }; via "chat" (seen live) or "sync" (relayed).
+-- p: { id, itemID or spellID, link, qty, mats, tip }; via "chat" (seen live) or "sync" (relayed).
 function Orders.onSeen(owner, p, via, postedAt)
   local k = key(owner, p.id)
   local s = seen()[k]
@@ -151,14 +155,14 @@ function Orders.onSeen(owner, p, via, postedAt)
     s = { owner = owner, id = p.id }
     seen()[k] = s
   end
-  s.itemID, s.qty, s.mats, s.tip = p.itemID, p.qty, p.mats, p.tip
+  s.itemID, s.spellID, s.qty, s.mats, s.tip = p.itemID, p.spellID, p.qty, p.mats, p.tip
   s.link = p.link or s.link
   s.postedAt, s.via = postedAt, via
   if via == "chat" then
     Orders.addPeer(owner)
     -- the owner posted it again: it is open again, whatever we heard before
     if s.state == "refused" or s.state == "offline" then s.state = nil end
-    if ns.Recipes.canCraft(p.itemID) and GetTime() - lastCraftableNotice > 30 then
+    if ns.Recipes.canCraft(p.itemID, p.spellID) and GetTime() - lastCraftableNotice > 30 then
       lastCraftableNotice = GetTime()
       ns.notify(ns.T("NEW_CRAFTABLE", s.link or "?", ns.shortName(owner)))
     end
@@ -350,20 +354,23 @@ ns.Comm.register("S", function(sender)
   if lastSyncReply[sender] and GetTime() - lastSyncReply[sender] < SYNC_REPLY_GAP then return end
   lastSyncReply[sender] = GetTime()
   for _, o in ipairs(Orders.shareable(sender)) do
-    ns.Comm.send(sender, ("O:%s:%s:%d:%d:%d:%d:%d"):format(
-      o.id, o.owner, o.itemID, o.qty, o.mats, o.tip, o.postedAt))
+    local what = o.spellID and ("e" .. o.spellID) or tostring(o.itemID)
+    ns.Comm.send(sender, ("O:%s:%s:%s:%d:%d:%d:%d"):format(
+      o.id, o.owner, what, o.qty, o.mats, o.tip, o.postedAt))
   end
 end)
 
 ns.Comm.register("O", function(sender, f)
   local id, owner = f[2], ns.normName(f[3])
-  local itemID, qty, mats, tip, postedAt =
-    tonumber(f[4]), tonumber(f[5]), tonumber(f[6]), tonumber(f[7]), tonumber(f[8])
-  if not (id and id:match("^%w+$") and #id <= 8 and owner and itemID and qty and mats and tip and postedAt) then return end
+  local spellID = tonumber((f[4] or ""):match("^e(%d+)$"))
+  local itemID = not spellID and tonumber(f[4]) or nil
+  local qty, mats, tip, postedAt = tonumber(f[5]), tonumber(f[6]), tonumber(f[7]), tonumber(f[8])
+  if not (id and id:match("^%w+$") and #id <= 8 and owner and (itemID or spellID) and qty and mats and tip and postedAt) then return end
   if owner == ns.me() or qty < 1 or qty > ns.MAX_QTY or mats < 0 or mats > 2 or tip < 0 or tip > ns.MAX_TIP then return end
   postedAt = math.min(postedAt, ns.now())
   if ns.now() - postedAt > Orders.expireSeconds() then return end
-  Orders.onSeen(owner, { id = id, itemID = itemID, link = ns.itemLink(itemID), qty = qty, mats = mats, tip = tip }, "sync", postedAt)
+  local link = spellID and ns.spellLink(spellID) or ns.itemLink(itemID)
+  Orders.onSeen(owner, { id = id, itemID = itemID, spellID = spellID, link = link, qty = qty, mats = mats, tip = tip }, "sync", postedAt)
 end)
 
 function Orders.requestSync(manual)
@@ -427,7 +434,7 @@ local function testItems()
   local list = {}
   for _, set in pairs(ns.char.craftable) do
     for itemID in pairs(set) do
-      if #list < 2 then list[#list + 1] = itemID end
+      if #list < 2 and type(itemID) == "number" then list[#list + 1] = itemID end -- not "e123" (enchant)
     end
   end
   for _, itemID in ipairs(TEST_ITEMS) do

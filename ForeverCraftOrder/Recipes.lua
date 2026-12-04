@@ -2,11 +2,21 @@
 --
 -- Read when the player opens a profession window, kept per profession in the saved data.
 -- Both the modern API (C_TradeSkillUI) and the classic one (GetTradeSkillInfo) are tried:
--- whichever this client has answers. Enchants (no item made) are not covered yet.
+-- whichever this client has answers. A recipe is kept by what it makes: the item's ID, or
+-- "e" .. spell ID for an enchant (no item made).
 local ADDON, ns = ...
 
 local Recipes = {}
 ns.Recipes = Recipes
+
+-- Key of what a recipe makes, in the saved sets: an item ID, or "e123" for an enchant.
+function Recipes.key(itemID, spellID)
+  if spellID then return "e" .. spellID end
+  return itemID
+end
+
+local quietUntil = 0   -- our own expand/collapse fires update events: not a reason to read again
+local readFully = {}   -- [profession] = true once read with every category open, this window
 
 local function modernScan()
   local T = C_TradeSkillUI
@@ -29,26 +39,68 @@ local function modernScan()
         local d = T.GetRecipeOutputItemData(rid)
         out = type(d) == "table" and d.itemID or nil
       end
-      if out and not found[out] then found[out], n = true, n + 1 end
+      local k = out or (info.isEnchantingRecipe and Recipes.key(nil, rid)) or nil
+      if k and not found[k] then found[k], n = true, n + 1 end
     end
   end
   return prof, found, n
 end
 
+local function count()
+  local ok, n = pcall(GetNumTradeSkills)
+  return (ok and type(n) == "number") and n or 0
+end
+
+local function isHeader(kind) return kind == "header" or kind == "subheader" end
+
+-- A collapsed category hides its recipes from the classic API: once per window opening,
+-- every category is opened for the read, then the ones the player had closed are closed
+-- again (from the bottom up, so the indexes above do not move).
+local function openAll()
+  if not (ExpandTradeSkillSubClass and CollapseTradeSkillSubClass) then return nil end
+  local closed, any = {}, false
+  for i = 1, count() do
+    local name, kind, _, expanded = GetTradeSkillInfo(i)
+    if isHeader(kind) and expanded == false and ns.str(name) then closed[name], any = true, true end
+  end
+  if not any then return nil end
+  quietUntil = GetTime() + 1
+  pcall(ExpandTradeSkillSubClass, 0)
+  return closed
+end
+
+local function closeAgain(closed)
+  if not closed then return end
+  quietUntil = GetTime() + 1
+  for i = count(), 1, -1 do
+    local name, kind, _, expanded = GetTradeSkillInfo(i)
+    if isHeader(kind) and expanded ~= false and closed[ns.str(name) or ""] then
+      pcall(CollapseTradeSkillSubClass, i)
+    end
+  end
+end
+
 local function classicScan()
   if not (GetNumTradeSkills and GetTradeSkillInfo and GetTradeSkillItemLink) then return nil end
   if IsTradeSkillLinked and IsTradeSkillLinked() then return nil end -- someone else's recipes
-  local prof = GetTradeSkillLine and GetTradeSkillLine()
+  local prof = ns.str(GetTradeSkillLine and GetTradeSkillLine())
+  local closed
+  if prof and not readFully[prof] then
+    readFully[prof] = true
+    closed = openAll()
+  end
   local found, n = {}, 0
-  local okN, count = pcall(GetNumTradeSkills)
-  for i = 1, (okN and type(count) == "number") and count or 0 do
+  for i = 1, count() do
     local _, kind = GetTradeSkillInfo(i)
-    if kind ~= "header" and kind ~= "subheader" then
+    if not isHeader(kind) then
       local link = ns.str(GetTradeSkillItemLink(i))
-      local id = link and tonumber(link:match("item:(%d+)"))
-      if id and not found[id] then found[id], n = true, n + 1 end
+      local id = link and tonumber(link:match("|Hitem:(%d+)") or link:match("^item:(%d+)"))
+      local spell = link and not id and tonumber(link:match("|Henchant:(%d+)") or link:match("|Hspell:(%d+)"))
+      local k = Recipes.key(id, spell)
+      if k and not found[k] then found[k], n = true, n + 1 end
     end
   end
+  closeAgain(closed)
   return prof, found, n
 end
 
@@ -77,11 +129,14 @@ function Recipes.scan()
 end
 
 -- true / false, or nil while no profession has been read on this character.
-function Recipes.canCraft(itemID)
+-- canCraft(itemID) for an item, canCraft(nil, spellID) for an enchant.
+function Recipes.canCraft(itemID, spellID)
   local c = ns.char and ns.char.craftable
   if not c or not next(c) then return nil end
+  local k = Recipes.key(itemID, spellID)
+  if k == nil then return false end
   for _, set in pairs(c) do
-    if set[itemID] then return true end
+    if set[k] then return true end
   end
   return false
 end
@@ -95,7 +150,7 @@ end
 
 local scheduled = false
 local function schedule()
-  if scheduled then return end
+  if scheduled or GetTime() < quietUntil then return end
   scheduled = true
   C_Timer.After(0.5, function()
     scheduled = false
@@ -104,7 +159,10 @@ local function schedule()
   end)
 end
 
-ns.on("TRADE_SKILL_SHOW", schedule)
+ns.on("TRADE_SKILL_SHOW", function()
+  readFully = {} -- a new opening: read every category again (recipes learned since)
+  schedule()
+end)
 ns.on("TRADE_SKILL_UPDATE", schedule)       -- classic window (Forever)
 ns.on("TRADE_SKILL_LIST_UPDATE", schedule)  -- modern window
 ns.on("TRADE_SKILL_DATA_SOURCE_CHANGED", schedule)

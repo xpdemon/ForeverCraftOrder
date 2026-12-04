@@ -133,6 +133,40 @@ function ns.isMe(sender, guid)
 end
 
 -- ---------------------------------------------------------------------------
+-- Versions. Every addon message carries the sender's version (see Comm); a newer one is
+-- reported once per session, and again at the next logins until the addon is updated.
+
+-- "1.2.3", "1.2.3-beta1" -> comparable parts, or nil ("dev", from the sources).
+local function versionParts(v)
+  if type(v) ~= "string" then return nil end
+  local a, b, c, rest = v:match("^(%d+)%.(%d+)%.(%d+)(.*)$")
+  if not a then return nil end
+  local stage, n = rest:match("^%-(%a+)(%d*)$")
+  local rank = (rest == "" and 3) or (stage == "beta" and 2) or 1 -- release > beta > alpha
+  return { tonumber(a), tonumber(b), tonumber(c), rank, tonumber(n) or 0 }
+end
+
+-- true when version a is newer than version b (both readable).
+function ns.versionNewer(a, b)
+  local pa, pb = versionParts(a), versionParts(b)
+  if not (pa and pb) then return false end
+  for i = 1, 5 do
+    if pa[i] ~= pb[i] then return pa[i] > pb[i] end
+  end
+  return false
+end
+
+local versionTold = false
+function ns.versionSeen(v)
+  if not (ns.db and versionParts(v) and versionParts(ns.VERSION)) then return end
+  if not ns.versionNewer(v, ns.VERSION) then return end
+  if not ns.db.newestVersion or ns.versionNewer(v, ns.db.newestVersion) then ns.db.newestVersion = v end
+  if versionTold then return end
+  versionTold = true
+  ns.say(ns.T("NEW_VERSION", ns.db.newestVersion, ns.VERSION))
+end
+
+-- ---------------------------------------------------------------------------
 -- Items and money
 
 local GetItemInfoF = (C_Item and C_Item.GetItemInfo) or GetItemInfo
@@ -172,6 +206,50 @@ function ns.itemIDFromText(s)
   if not s then return nil end
   local id = s:match("|Hitem:(%d+)") or s:match("item:(%d+)") or s:match("^%s*(%d+)%s*$")
   return tonumber(id)
+end
+
+-- Enchants: an order may ask for a spell (no item made). The link always comes from the
+-- game (a shift-click, or GetSpellLink): the server drops a chat line with a hand-made link.
+local GetSpellLinkF = (C_Spell and C_Spell.GetSpellLink) or GetSpellLink
+local GetSpellTextureF = (C_Spell and C_Spell.GetSpellTexture) or GetSpellTexture
+
+function ns.spellLink(id)
+  if not id or type(GetSpellLinkF) ~= "function" then return nil end
+  local ok, link = pcall(GetSpellLinkF, id)
+  return ok and ns.str(link) or nil
+end
+
+-- What the player wants made, from a link or typed text: { itemID = n } or { spellID = n }.
+function ns.craftFromText(s)
+  s = ns.str(s)
+  if not s then return nil end
+  local spell = s:match("|Henchant:(%d+)") or s:match("|Hspell:(%d+)")
+    or s:match("^%s*enchant:(%d+)%s*$") or s:match("^%s*spell:(%d+)%s*$")
+  if spell then return { spellID = tonumber(spell) } end
+  local id = ns.itemIDFromText(s)
+  return id and { itemID = id } or nil
+end
+
+-- The link the game made for a link in the text (item, enchant or spell), or nil.
+function ns.linkInText(s)
+  s = ns.str(s)
+  return s and (s:match("(|c[^|]*|Hitem:.-|h|r)") or s:match("(|c[^|]*|Henchant:.-|h|r)")
+    or s:match("(|c[^|]*|Hspell:.-|h|r)")) or nil
+end
+
+-- o: anything with itemID or spellID (an order, a form choice).
+function ns.craftLink(o)
+  if o.link then return o.link end
+  if o.spellID then return ns.spellLink(o.spellID) end
+  return ns.itemLink(o.itemID)
+end
+
+function ns.craftIcon(o)
+  if o.spellID then
+    local ok, icon = pcall(GetSpellTextureF or function() end, o.spellID)
+    return (ok and icon) or 136244 -- Trade_Engraving
+  end
+  return ns.itemIcon(o.itemID)
 end
 
 function ns.goldText(g)
@@ -298,6 +376,10 @@ ns.on("PLAYER_LOGIN", function()
   c.craftable = c.craftable or {} -- [profession] = { [itemID] = true }
   ns.db.chars[me] = c
   ns.char = c
+  if ns.db.newestVersion and not ns.versionNewer(ns.db.newestVersion, ns.VERSION) then
+    ns.db.newestVersion = nil -- the addon was updated since
+  end
+  if ns.db.newestVersion then C_Timer.After(10, function() ns.versionSeen(ns.db.newestVersion) end) end
   for i = 1, #readyList do
     local ok, err = pcall(readyList[i])
     if not ok and geterrorhandler then geterrorhandler()(err) end

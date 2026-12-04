@@ -84,6 +84,8 @@ end
 function Comm.send(target, msg, onFail)
   if ns.Test and ns.Test.intercept(target, msg) then return end -- the test mode's dummy player
   if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then return end
+  -- our version rides at the end of every message: older clients ignore a field too many
+  if ns.VERSION ~= "dev" then msg = msg .. ":v" .. ns.VERSION end
   if type(target) ~= "string" or #msg > 250 then
     ns.debug("message invalide", target, msg)
     return
@@ -123,6 +125,11 @@ end
 -- One message, as if `sender` had whispered it (the test mode uses it too).
 function Comm.dispatch(sender, text)
   local parts = Comm.split(text)
+  local v = #parts > 1 and parts[#parts]:match("^v(%d+%.%d+%.%d+[%w%-]*)$")
+  if v then
+    parts[#parts] = nil
+    ns.versionSeen(v)
+  end
   local fn = handlers[parts[1]]
   if fn then
     if ns.Orders then ns.Orders.addPeer(sender) end -- runs the addon and is online: a peer

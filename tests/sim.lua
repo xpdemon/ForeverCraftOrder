@@ -60,6 +60,14 @@ local function itemLink(id)
   return "|cnIQ3:|Hitem:" .. id .. "::::::::60:::::::::|h[Objet " .. id .. "]|h|r"
 end
 
+local function enchantLink(id)
+  return "|cffffd000|Henchant:" .. id .. "|h[Enchantement " .. id .. "]|h|r"
+end
+
+local function spellLink(id)
+  return "|cff71d5ff|Hspell:" .. id .. ":0|h[Sort " .. id .. "]|h|r"
+end
+
 local function newClient(name, opts)
   opts = opts or {}
   -- Forever: no realm, "First Surname" in chat and whispers; UnitName gives the surname 2nd
@@ -91,6 +99,9 @@ local function newClient(name, opts)
   env.GetRealmName = function() return opts.forever and "" or "Realm" end
   env.IsInGuild = function() return false end
   env.GetLocale = function() return opts.locale or "frFR" end
+  -- the .toc's version: nil = "@project-version@" not replaced (the sources: "dev")
+  env.C_AddOns = { GetAddOnMetadata = function(_, k) if k == "Version" then return opts.version end end }
+  env.GetSpellLink = function(id) return spellLink(id) end
   -- channels: by number or by name, as the game answers
   env.GetChannelName = function(key)
     for _, ch in ipairs(c.channels) do
@@ -194,11 +205,44 @@ local function newClient(name, opts)
   end
   -- Forever: the modern API is there but empty; the classic window holds the recipes
   if opts.classicRecipes then
+    -- the window's lines: a collapsed category hides its recipes, as in the game
+    local function visible()
+      local out, hidden = {}, false
+      for _, r in ipairs(opts.classicRecipes) do
+        if r.kind == "header" then out[#out + 1] = r; hidden = r.collapsed
+        elseif not hidden then out[#out + 1] = r end
+      end
+      return out
+    end
+    c.expandCalls = 0
     env.C_TradeSkillUI = { GetAllRecipeIDs = function() return {} end, GetRecipeInfo = function() return nil end }
-    env.GetNumTradeSkills = function() return #opts.classicRecipes end
-    env.GetTradeSkillInfo = function(i) local r = opts.classicRecipes[i]; return r.name, r.kind end
-    env.GetTradeSkillItemLink = function(i) local r = opts.classicRecipes[i]; return r.item and itemLink(r.item) or nil end
-    env.GetTradeSkillLine = function() return "Forge", 75, 150 end
+    env.GetNumTradeSkills = function() return #visible() end
+    env.GetTradeSkillInfo = function(i)
+      local r = visible()[i]
+      local expanded
+      if r.kind == "header" then expanded = not r.collapsed end
+      return r.name, r.kind, 0, expanded
+    end
+    env.GetTradeSkillItemLink = function(i)
+      local r = visible()[i]
+      if r.enchant then return enchantLink(r.enchant) end
+      return r.item and itemLink(r.item) or nil
+    end
+    env.GetTradeSkillLine = function() return opts.profession or "Forge", 75, 150 end
+    -- the game sends an update event at once: the addon must not read again in a loop
+    env.ExpandTradeSkillSubClass = function(i)
+      c.expandCalls = c.expandCalls + 1
+      if i == 0 then
+        for _, r in ipairs(opts.classicRecipes) do r.collapsed = nil end
+      else
+        visible()[i].collapsed = nil
+      end
+      fire(c, "TRADE_SKILL_UPDATE")
+    end
+    env.CollapseTradeSkillSubClass = function(i)
+      visible()[i].collapsed = true
+      fire(c, "TRADE_SKILL_UPDATE")
+    end
   end
   env.CreateFrame = function() return permissive() end
   env.UIParent, env.UISpecialFrames, env.GameTooltip = {}, {}, permissive()
@@ -677,6 +721,133 @@ do
   fire(anko, "TRADE_SKILL_UPDATE"); advance(1)
   check(anko.ns.Recipes.canCraft(2841) == true, "catégorie repliée : la recette déjà lue reste connue")
   anko.online = false
+end
+
+section("Métiers : catégories repliées lues quand même")
+do
+  local recipes = {
+    { name = "Matériaux", kind = "header" },
+    { name = "Barre de bronze", kind = "easy", item = 2841 },
+    { name = "Armes", kind = "header", collapsed = true },
+    { name = "Hache", kind = "optimal", item = 2847 },
+    { name = "Armures", kind = "header", collapsed = true },
+    { name = "Plastron", kind = "easy", item = 2851 },
+  }
+  local dax = newClient("Dax", { forever = true, surname = "Fer", classicRecipes = recipes })
+  fire(dax, "TRADE_SKILL_SHOW"); advance(1)
+  local R = dax.ns.Recipes
+  check(R.canCraft(2841) and R.canCraft(2847) and R.canCraft(2851), "recettes des catégories repliées lues")
+  check(recipes[3].collapsed and recipes[5].collapsed and not recipes[1].collapsed, "les catégories repliées par le joueur sont refermées")
+  check(dax.expandCalls == 1, "dépliées une fois")
+  advance(10)
+  check(dax.expandCalls == 1, "pas de boucle sur les évènements du jeu")
+  fire(dax, "TRADE_SKILL_UPDATE"); advance(1)
+  check(dax.expandCalls == 1, "même ouverture de la fenêtre : pas redéplié")
+  fire(dax, "TRADE_SKILL_SHOW"); advance(1)
+  check(dax.expandCalls == 2, "nouvelle ouverture : relu en entier")
+  dax.online = false
+end
+
+section("Enchantements")
+do
+  local recipes = {
+    { name = "Bracelets", kind = "header" },
+    { name = "Enchantement de bracelets", kind = "optimal", enchant = 7418 },
+    { name = "Bâtonnet runique", kind = "easy", item = 6218 },
+  }
+  local ena = newClient("Ena", { classicRecipes = recipes, profession = "Enchantement" })
+  fire(ena, "TRADE_SKILL_SHOW"); advance(1)
+  local R = ena.ns.Recipes
+  check(R.canCraft(nil, 7418) == true and R.canCraft(6218) == true, "enchantement et objet lus")
+  check(R.canCraft(7418) == false and R.canCraft(nil, 6218) == false, "un enchantement n'est pas confondu avec l'objet de même numéro")
+
+  local Chat = ena.ns.Chat
+  local p = Chat.parse("Cherche artisan : " .. enchantLink(7418) .. ", sans compos, pourboire 3 po <FCO:en01:1:0:3>")
+  check(p and p.spellID == 7418 and p.itemID == nil and p.link == enchantLink(7418), "ligne avec un lien d'enchantement relue")
+  local p2 = Chat.parse("Cherche artisan : " .. spellLink(7418) .. " <FCO:en02:1:0:0>")
+  check(p2 and p2.spellID == 7418 and p2.link == spellLink(7418), "ligne avec un lien de sort relue")
+  check(ena.ns.craftFromText("enchant:7418").spellID == 7418 and ena.ns.craftFromText("6218").itemID == 6218, "formulaire : enchant:ID ou numéro d'objet")
+
+  local cli = newClient("Cli")
+  local viewer = newClient("Vue", { ui = true })
+  local o = cli.ns.Orders.create(nil, enchantLink(7418), 1, 0, 3, 7418)
+  check(o and o.spellID == 7418 and o.itemID == nil, "commande d'enchantement créée")
+  advance(0.1)
+  check(cli.box and cli.box:find("|Henchant:7418", 1, true) ~= nil, "la ligne porte le lien de l'enchantement")
+  pressEnter(cli)
+  check(o.status == "open", "publiée")
+  local k = cli.full .. "#" .. o.id
+  local seen = ena.ns.db.seen[k]
+  check(seen and seen.spellID == 7418 and seen.itemID == nil, "l'enchanteur la voit")
+  check(lastLog(ena):find("Nouvelle commande que tu peux réaliser", 1, true) ~= nil, "l'enchanteur est prévenu : il connaît l'enchantement")
+
+  -- relayed by sync to a player who was not there
+  local late = newClient("Tardif")
+  late.ns.db.peers[ena.full] = W.server
+  late.ns.Orders.requestSync(false)
+  advance(1)
+  local relayed = late.ns.db.seen[k]
+  check(relayed and relayed.spellID == 7418 and relayed.itemID == nil and relayed.link == spellLink(7418), "synchro : l'enchantement arrive avec son lien")
+
+  local ok, err = pcall(viewer.ns.UI.show, "board")
+  check(ok, "liste affichée avec un enchantement" .. (ok and "" or (" : " .. tostring(err))))
+
+  ena.ns.Orders.accept(k)
+  advance(0.5)
+  check(o.status == "taken" and o.taker == ena.full and #ena.ns.Orders.jobs() == 1, "acceptée par l'enchanteur")
+  ok, err = pcall(viewer.ns.UI.show, "mine")
+  check(ok, "onglet Mes commandes" .. (ok and "" or (" : " .. tostring(err))))
+  for _, c in ipairs({ ena, cli, viewer, late }) do c.online = false end
+end
+
+section("Version : prévenir d'une mise à jour")
+do
+  local newer = newClient("Neuf", { version = "0.4.0" })
+  local older = newClient("Ancien", { version = "0.3.1" })
+  local dev = newClient("Dev")
+  local function lastSent(c)
+    local orig = c.env.C_ChatInfo.SendAddonMessage
+    c.env.C_ChatInfo.SendAddonMessage = function(pfx, msg, kind, target)
+      c.lastMsg = msg
+      return orig(pfx, msg, kind, target)
+    end
+  end
+  lastSent(newer); lastSent(dev)
+  local V = older.ns
+  check(V.versionNewer("0.4.0", "0.4.0-beta2") and V.versionNewer("0.4.0-beta2", "0.4.0-beta1")
+    and V.versionNewer("0.4.0-beta1", "0.4.0-alpha3") and V.versionNewer("0.10.0", "0.9.9")
+    and not V.versionNewer("0.3.9", "0.4.0") and not V.versionNewer("dev", "0.1.0"), "comparaison des versions")
+
+  -- the newer client's order is accepted by the older one: every answer carries 0.4.0
+  local o = newer.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
+  advance(0.1); pressEnter(newer)
+  older.ns.Orders.accept(newer.full .. "#" .. o.id)
+  advance(0.5)
+  check(newer.lastMsg and newer.lastMsg:find(":v0.4.0$") ~= nil, "les messages portent la version (" .. tostring(newer.lastMsg) .. ")")
+  check(o.status == "taken" and #older.ns.Orders.jobs() == 1, "les messages restent compris avec la version au bout")
+  local function notices(c)
+    local n = 0
+    for _, l in ipairs(c.log) do if l:find("version plus récente", 1, true) then n = n + 1 end end
+    return n
+  end
+  local told
+  for _, l in ipairs(older.log) do if l:find("version plus récente", 1, true) then told = l end end
+  check(notices(older) == 1 and told:find("(0.4.0, tu as la 0.3.1)", 1, true) ~= nil, "l'ancienne version est prévenue : " .. tostring(told))
+  check(notices(newer) == 0, "la plus récente ne l'est pas")
+  newer.ns.Comm.send(older.full, "P:zzzz"); advance(1)
+  check(notices(older) == 1, "une seule fois par session")
+  check(older.ns.db.newestVersion == "0.4.0", "retenue pour les prochaines connexions")
+
+  dev.ns.Comm.send(newer.full, "P:zzzz"); advance(1)
+  check(dev.lastMsg == "P:zzzz", "depuis les sources (dev) : pas de version envoyée")
+
+  local again = newClient("Rappel", { version = "0.3.1", db = { newestVersion = "0.4.0" } })
+  advance(11)
+  check(notices(again) == 1, "rappel à la connexion suivante")
+  local updated = newClient("AJour", { version = "0.4.0", db = { newestVersion = "0.4.0" } })
+  advance(11)
+  check(notices(updated) == 0 and updated.ns.db.newestVersion == nil, "après la mise à jour : plus de rappel")
+  for _, c in ipairs({ newer, older, dev, again, updated }) do c.online = false end
 end
 
 section("Interface : construction et affichage des trois onglets")

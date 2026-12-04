@@ -6,6 +6,7 @@
 --   Cherche artisan : [Item] x2, compos fournies, pourboire 5 po <FCO:k3p9:2:1:5>
 --   LF crafter: [Item] x2, mats provided, tip 5g <FCO:k3p9:2:1:5>
 -- tag = <FCO:id:quantity:mats:tip>  (mats 0 none, 1 all, 2 part; tip in whole gold)
+-- The link in the line says what is ordered: an item, or an enchant (enchant/spell link).
 -- Lines are read in every channel the player has joined, and in the guild.
 local ADDON, ns = ...
 
@@ -23,7 +24,7 @@ end
 function Chat.line(o)
   local qty = o.qty > 1 and (" x" .. o.qty) or ""
   local tip = o.tip > 0 and ns.T("GOLD", o.tip) or ns.T("NONE")
-  return ns.T("LINE", o.link or ("item:" .. o.itemID), qty, ns.matsText(o.mats), tip, Chat.tag(o))
+  return ns.T("LINE", ns.craftLink(o) or "?", qty, ns.matsText(o.mats), tip, Chat.tag(o))
 end
 
 -- The order a chat line carries, or nil.
@@ -33,11 +34,11 @@ function Chat.parse(text)
   local id, q, m, t = text:match(TAG_PATTERN)
   if not id then return nil end
   local itemID = tonumber(text:match("|Hitem:(%d+)"))
-  if not itemID then return nil end
+  local spellID = not itemID and tonumber(text:match("|Henchant:(%d+)") or text:match("|Hspell:(%d+)")) or nil
+  if not (itemID or spellID) then return nil end
   q, m, t = tonumber(q), tonumber(m), tonumber(t)
   if #id > 8 or q < 1 or q > ns.MAX_QTY or m > 2 or t > ns.MAX_TIP then return nil end
-  local link = text:match("(|c[^|]*|Hitem:.-|h|r)")
-  return { id = id, itemID = itemID, link = link, qty = q, mats = m, tip = t }
+  return { id = id, itemID = itemID, spellID = spellID, link = ns.linkInText(text), qty = q, mats = m, tip = t }
 end
 
 -- ---------------------------------------------------------------------------
