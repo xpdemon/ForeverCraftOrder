@@ -476,20 +476,88 @@ do
   check(finn.ns.db.peers[gus.full] ~= nil and not finn.ns.db.peers[finn.full], "Finn ne s'ajoute pas lui-même")
 
   -- a list nobody asked for is ignored, and so is a name seen too long ago
-  finn.ns.Comm.dispatch("Inconnu-Realm", "P:Faux-Realm:" .. W.server)
+  finn.ns.Comm.dispatch("Inconnu-Realm", "U:Faux-Realm:" .. W.server)
   check(not finn.ns.db.peers["Faux-Realm"], "une liste de contacts non demandée est ignorée")
   local g = gus.ns.Orders.gossip("Personne-Realm")
   local names = 0
   for _ in (g or ""):gmatch(":[^:]+:%d+") do names = names + 1 end
-  check(g and g:sub(1, 2) == "P:" and #g <= 200 and names >= 1 and names <= 4 and not g:find("Personne", 1, true),
+  check(g and g:sub(1, 2) == "U:" and #g <= 200 and names >= 1 and names <= 4 and not g:find("Personne", 1, true),
     "la liste envoyée tient dans un message (4 noms au plus, sans le demandeur)")
   gus.ns.db.peers["Vieux-Realm"] = W.server - 8 * 86400
   g = gus.ns.Orders.gossip("Personne-Realm")
   check(g and not g:find("Vieux", 1, true), "un contact trop ancien n'est pas transmis")
 
+  -- the "still open" answer (P) keeps working next to the contact lists (U)
+  local k = alice.full .. "#" .. o.id
+  finn.ns.db.seen[k].checkedAt = nil
+  finn.ns.Comm.dispatch(alice.full, "P:" .. o.id)
+  check(finn.ns.db.seen[k].checkedAt ~= nil, "la réponse « toujours ouverte » (P) est toujours lue")
+
   for _, c in ipairs({ eve, gus, finn }) do c.online = false end
   alice.ns.Orders.cancel(o.id)
   advance(0.5)
+end
+
+section("Synchronisation complète, format compact")
+do
+  local O = bob.ns.Orders
+  -- packing: an item, an enchant, provided reagents, survive the trip
+  local now = W.server
+  local p, at = O.unpack(O.pack({ id = "ab12", itemID = 12345, qty = 200, mats = 2, tip = 100000, postedAt = now - 3599, provided = 5 }, now), now)
+  check(p and p.id == "ab12" and p.itemID == 12345 and p.qty == 200 and p.mats == 2 and p.tip == 100000
+    and p.provided == 5 and at == now - 3599, "compact : un objet fait l'aller-retour sans perte")
+  p = O.unpack(O.pack({ id = "x9", spellID = 7418, qty = 1, mats = 0, tip = 0, postedAt = now }, now), now)
+  check(p and p.spellID == 7418 and p.itemID == nil and p.provided == nil, "compact : un enchantement aussi")
+  check(#O.pack({ id = "ab12cd34", itemID = 217287, qty = 200, mats = 2, tip = 100000, postedAt = now - 14400, provided = 255 }, now) <= 30,
+    "compact : une commande tient en 30 caractères au plus")
+
+  -- Bob knows 40 orders from 8 players; Hugo, who knows only Bob, gets them all
+  for i = 1, 40 do
+    local owner = ("Client%02d Nom"):format(i % 8)
+    O.onSeen(owner, { id = "c" .. i, itemID = 2000 + i, qty = 1 + i % 5, mats = i % 3, tip = i, provided = (i % 3 == 2) and 1 or nil },
+      "sync", W.server - i * 30)
+  end
+  local list = O.shareable("Personne-Realm", 300)
+  local batches = O.batches(list, W.server)
+  local longest = 0
+  for _, m in ipairs(batches) do longest = math.max(longest, #m) end
+  check(#list >= 40 and #batches <= 6 and longest <= 230, ("40 commandes et plus en %d messages de %d caractères au plus"):format(#batches, longest))
+
+  local before = bob.sent or 0
+  local hugo = newClient("Hugo", { noTrade = true, db = { peers = { [bob.full] = W.server - 10 } } })
+  advance(25)
+  local got = 0
+  for _, s in pairs(hugo.ns.db.seen) do if s.owner:find("^Client") and s.via == "sync" then got = got + 1 end end
+  check(got == 40, ("Hugo reçoit les 40 commandes connues de Bob (%d)"):format(got))
+  local s = hugo.ns.db.seen[hugo.ns.normName("Client03 Nom") .. "#c11"]
+  local want = W.server - 25 - 330 -- in whole seconds on the wire, as GetServerTime gives them
+  check(s and s.qty == 2 and s.mats == 2 and s.tip == 11 and math.abs(s.postedAt - want) <= 1 and s.link == itemLink(2011),
+    "les champs et l'heure de publication sont retrouvés")
+  check((bob.sent or 0) - before <= 8, ("Bob n'envoie que %d messages"):format((bob.sent or 0) - before))
+
+  -- a client up to 0.5 sends a plain "S": it still gets the 15 newest, one per message
+  local old = newClient("Ancien", { noTrade = true })
+  bob.ns.Comm.dispatch(old.full, "S")
+  advance(30)
+  got = 0
+  for _, s in pairs(old.ns.db.seen) do if s.via == "sync" then got = got + 1 end end
+  check(got == 15, "une ancienne version reçoit encore 15 commandes, une par message")
+
+  -- garbage is dropped without error
+  local n = 0
+  for _ in pairs(hugo.ns.db.seen) do n = n + 1 end
+  for _, junk in ipairs({ "B", "B:", "B:Nom:", "B:Nom:zz", "B:Nom:a.b", "B:Nom:a.!.1.1.1", "B:N|om:ab.1.3.1.1",
+                          "B:" .. hugo.full .. ":ab.1.3.1.1", "B:Nom Ok:ab.1.zzzz.1.1", "B:Nom Ok:ab.0.3.1.1", "B:Nom Ok:ab.1.3.1.zzzz" }) do
+    hugo.ns.Comm.dispatch(bob.full, junk)
+  end
+  local m = 0
+  for _ in pairs(hugo.ns.db.seen) do m = m + 1 end
+  check(m == n, "un message compact invalide est ignoré")
+
+  for _, c in ipairs({ bob, hugo, old }) do
+    for k, s in pairs(c.ns.db.seen) do if s.owner:find("^Client") then c.ns.db.seen[k] = nil end end
+  end
+  hugo.online, old.online = false, false
 end
 
 section("Propriétaire hors ligne, ou sans l'addon")

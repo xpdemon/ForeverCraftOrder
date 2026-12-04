@@ -28,8 +28,8 @@ local Orders = {}
 ns.Orders = Orders
 
 local ACCEPT_WAIT = 15        -- seconds before an unanswered accept is given up
-local SYNC_PEERS = 5          -- peers asked at login
-local SYNC_SHARE = 15         -- orders sent back to one sync request
+local SYNC_PEERS = 8          -- peers asked at login
+local SYNC_SHARE = 15         -- orders sent back to a sync request of a version up to 0.5
 local SYNC_REPLY_GAP = 120    -- seconds between two answers to the same peer
 local SYNC_WINDOW = 30        -- seconds during which an offline peer is replaced by the next one
 local GOSSIP_PEERS = 4        -- other addon users named in a sync answer
@@ -156,7 +156,8 @@ end
 -- Other players' orders
 
 -- p: { id, itemID or spellID, link, qty, mats, tip, provided }; via "chat" (seen live) or "sync" (relayed).
-function Orders.onSeen(owner, p, via, postedAt)
+-- quiet: no refresh (the caller refreshes once after a batch).
+function Orders.onSeen(owner, p, via, postedAt, quiet)
   local k = key(owner, p.id)
   local s = seen()[k]
   postedAt = postedAt or ns.now()
@@ -178,7 +179,7 @@ function Orders.onSeen(owner, p, via, postedAt)
       ns.notify(ns.T("NEW_CRAFTABLE", s.link or "?", ns.shortName(owner)))
     end
   end
-  ns.refresh()
+  if not quiet then ns.refresh() end
 end
 
 -- Open orders of others, newest first. filter(order) may drop some.
@@ -347,10 +348,33 @@ end)
 
 -- ---------------------------------------------------------------------------
 -- Sync: a player who logs in asks a few peers for the orders they know.
--- A peer found offline is replaced by the next one, and every answer also names a few
--- other addon users (P), so a newcomer who knows a single peer soon knows several.
+-- "S:2" asks for every order the peer knows, packed about ten to a message (B); a plain "S"
+-- (versions up to 0.5) gets the newest ones, one per message (O). A peer found offline is
+-- replaced by the next one, and every answer also names a few other addon users (U), so a
+-- newcomer who knows a single peer soon knows several. The orders go in the slow lane:
+-- the answering player's own messages (accept, confirm) are not held up behind them.
 
-function Orders.shareable(asker)
+local SYNC_FORMAT = 2         -- "S:2": the asker reads packed answers
+local SYNC_ALL = 300          -- orders sent back to one packed sync request, at most
+local BATCH_MAX = 230         -- characters of a packed message (the version is added after)
+
+local DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+-- base 36, the way tonumber(s, 36) reads it back
+local function b36(n)
+  n = math.floor(n)
+  if n <= 0 then return "0" end
+  local s = ""
+  while n > 0 do
+    local d = n % 36
+    s = DIGITS:sub(d + 1, d + 1) .. s
+    n = (n - d) / 36
+  end
+  return s
+end
+Orders.b36 = b36
+
+function Orders.shareable(asker, max)
   local list = {}
   for _, o in pairs(own()) do
     if o.status == "open" and not Orders.isExpired(o) then list[#list + 1] = o end
@@ -359,24 +383,78 @@ function Orders.shareable(asker)
     if s.owner ~= asker and s.state == nil then list[#list + 1] = s end
   end
   local out = {}
-  for i = 1, math.min(#list, SYNC_SHARE) do out[i] = list[i] end
+  for i = 1, math.min(#list, max or SYNC_SHARE) do out[i] = list[i] end
   return out
 end
 
-ns.Comm.register("S", function(sender)
+-- One order: "<id>.<what>.<qty*3+mats>.<tip>.<age>[.<provided>]", numbers in base 36;
+-- what is the itemID, or "-" then the enchant's spellID; age in seconds (no clock to agree on).
+function Orders.pack(o, now)
+  local what = o.spellID and ("-" .. b36(o.spellID)) or b36(o.itemID)
+  local s = ("%s.%s.%s.%s.%s"):format(o.id, what, b36(o.qty * 3 + o.mats), b36(o.tip),
+    b36(math.max(0, now - (o.postedAt or now))))
+  if (o.provided or 0) > 0 then s = s .. "." .. b36(o.provided) end
+  return s
+end
+
+-- Returns p (as onSeen takes it, without link) and postedAt, or nil.
+function Orders.unpack(s, now)
+  local id, what, qm, tip, age, prov = s:match("^(%w+)%.(%-?%w+)%.(%w+)%.(%w+)%.(%w+)%.?(%w*)$")
+  if not id then return nil end
+  local spellID = what:sub(1, 1) == "-" and tonumber(what:sub(2), 36) or nil
+  local itemID = not spellID and tonumber(what, 36) or nil
+  qm, tip, age = tonumber(qm, 36), tonumber(tip, 36), tonumber(age, 36)
+  if not ((itemID or spellID) and qm and tip and age) then return nil end
+  return { id = id, itemID = itemID, spellID = spellID, qty = math.floor(qm / 3), mats = qm % 3, tip = tip,
+           provided = prov ~= "" and tonumber(prov, 36) or nil }, now - age
+end
+
+-- "B:<owner>:<order>,<order>:<owner>:<order>..." each owner once per message.
+function Orders.batches(list, now)
+  local owners, byOwner = {}, {}
+  for _, o in ipairs(list) do
+    if not byOwner[o.owner] then
+      byOwner[o.owner] = {}
+      owners[#owners + 1] = o.owner
+    end
+    table.insert(byOwner[o.owner], Orders.pack(o, now))
+  end
+  local out, msg, cur = {}, "B", nil
+  for _, owner in ipairs(owners) do
+    for _, p in ipairs(byOwner[owner]) do
+      local add = cur == owner and ("," .. p) or (":" .. owner .. ":" .. p)
+      if #msg + #add > BATCH_MAX and msg ~= "B" then
+        out[#out + 1] = msg
+        msg = "B"
+        add = ":" .. owner .. ":" .. p
+      end
+      msg, cur = msg .. add, owner
+    end
+  end
+  if msg ~= "B" then out[#out + 1] = msg end
+  return out
+end
+
+ns.Comm.register("S", function(sender, f)
   if lastSyncReply[sender] and GetTime() - lastSyncReply[sender] < SYNC_REPLY_GAP then return end
   lastSyncReply[sender] = GetTime()
-  for _, o in ipairs(Orders.shareable(sender)) do
-    local what = o.spellID and ("e" .. o.spellID) or tostring(o.itemID)
-    ns.Comm.send(sender, ("O:%s:%s:%s:%d:%d:%d:%d:%d"):format(
-      o.id, o.owner, what, o.qty, o.mats, o.tip, o.postedAt, o.provided or 0))
-  end
   local gossip = Orders.gossip(sender)
-  if gossip then ns.Comm.send(sender, gossip) end
+  if gossip then ns.Comm.send(sender, gossip) end -- first: the asker may ask them while we send
+  if (tonumber(f[2] or "") or 0) >= SYNC_FORMAT then
+    for _, msg in ipairs(Orders.batches(Orders.shareable(sender, SYNC_ALL), ns.now())) do
+      ns.Comm.send(sender, msg, nil, true)
+    end
+  else
+    for _, o in ipairs(Orders.shareable(sender, SYNC_SHARE)) do
+      local what = o.spellID and ("e" .. o.spellID) or tostring(o.itemID)
+      ns.Comm.send(sender, ("O:%s:%s:%s:%d:%d:%d:%d:%d"):format(
+        o.id, o.owner, what, o.qty, o.mats, o.tip, o.postedAt, o.provided or 0), nil, true)
+    end
+  end
   if ns.Crafters then ns.Crafters.sendTo(sender) end
 end)
 
--- "P:<name>:<seen at>:..." the addon users we saw most recently, the asker left out.
+-- "U:<name>:<seen at>:..." the addon users we saw most recently, the asker left out.
 function Orders.gossip(asker)
   local now, list = ns.now(), {}
   for name, t in pairs(ns.db.peers) do
@@ -384,21 +462,21 @@ function Orders.gossip(asker)
   end
   if #list == 0 then return nil end
   table.sort(list, function(a, b) return a.t > b.t end)
-  local msg = "P"
+  local msg = "U"
   for i = 1, math.min(#list, GOSSIP_PEERS) do
     local part = (":%s:%d"):format(list[i].name, list[i].t)
     if #msg + #part > 200 then break end
     msg = msg .. part
   end
-  return msg ~= "P" and msg or nil
+  return msg ~= "U" and msg or nil
 end
 
 local function validName(n)
-  return type(n) == "string" and #n >= 2 and #n <= 48 and not n:find("[%c|<>]")
+  return type(n) == "string" and #n >= 2 and #n <= 48 and not n:find("[%c|<>,]")
 end
 
 -- Only from a peer our sync asked, once: nobody else can fill our list.
-ns.Comm.register("P", function(sender, f)
+ns.Comm.register("U", function(sender, f)
   if not (syncRun and syncRun.asked[sender]) or syncRun.gossip[sender] then return end
   syncRun.gossip[sender] = true
   local now = ns.now()
@@ -426,7 +504,7 @@ function Orders.askMore()
     if run.live >= SYNC_PEERS then break end
     run.asked[list[i].name] = "waiting"
     run.live, n = run.live + 1, n + 1
-    ns.Comm.send(list[i].name, "S")
+    ns.Comm.send(list[i].name, "S:" .. SYNC_FORMAT)
   end
   return n
 end
@@ -440,18 +518,37 @@ ns.Comm.onOffline(function(name)
   end
 end)
 
-ns.Comm.register("O", function(sender, f)
-  local id, owner = f[2], ns.normName(f[3])
-  local spellID = tonumber((f[4] or ""):match("^e(%d+)$"))
-  local itemID = not spellID and tonumber(f[4]) or nil
-  local qty, mats, tip, postedAt = tonumber(f[5]), tonumber(f[6]), tonumber(f[7]), tonumber(f[8])
-  if not (id and id:match("^%w+$") and #id <= 8 and owner and (itemID or spellID) and qty and mats and tip and postedAt) then return end
-  if owner == ns.me() or qty < 1 or qty > ns.MAX_QTY or mats < 0 or mats > 2 or tip < 0 or tip > ns.MAX_TIP then return end
+-- An order relayed by a peer, checked like a chat line. False if it was refused.
+local function relayed(owner, p, postedAt, quiet)
+  if not (validName(owner) and p.id and p.id:match("^%w+$") and #p.id <= 8 and (p.itemID or p.spellID)
+          and p.qty and p.mats and p.tip and postedAt) then return false end
+  if owner == ns.me() or p.qty < 1 or p.qty > ns.MAX_QTY or p.mats < 0 or p.mats > 2
+     or p.tip < 0 or p.tip > ns.MAX_TIP or (p.itemID or p.spellID) < 1 then return false end
   postedAt = math.min(postedAt, ns.now())
-  if ns.now() - postedAt > Orders.expireSeconds() then return end
-  local link = spellID and ns.spellLink(spellID) or ns.itemLink(itemID)
-  Orders.onSeen(owner, { id = id, itemID = itemID, spellID = spellID, link = link, qty = qty, mats = mats, tip = tip,
-    provided = tonumber(f[9]) }, "sync", postedAt)
+  if ns.now() - postedAt > Orders.expireSeconds() then return false end
+  p.link = p.spellID and ns.spellLink(p.spellID) or ns.itemLink(p.itemID)
+  Orders.onSeen(owner, p, "sync", postedAt, quiet)
+  return true
+end
+
+-- one order per message (answer to a plain "S")
+ns.Comm.register("O", function(sender, f)
+  local spellID = tonumber((f[4] or ""):match("^e(%d+)$"))
+  relayed(ns.normName(f[3]), { id = f[2], itemID = not spellID and tonumber(f[4]) or nil, spellID = spellID,
+    qty = tonumber(f[5]), mats = tonumber(f[6]), tip = tonumber(f[7]), provided = tonumber(f[9]) }, tonumber(f[8]))
+end)
+
+-- packed orders (answer to "S:2")
+ns.Comm.register("B", function(sender, f)
+  local now, any = ns.now(), false
+  for i = 2, #f - 1, 2 do
+    local owner = ns.normName(f[i])
+    for part in (f[i + 1] or ""):gmatch("[^,]+") do
+      local p, postedAt = Orders.unpack(part, now)
+      if p and relayed(owner, p, postedAt, true) then any = true end
+    end
+  end
+  if any then ns.refresh() end
 end)
 
 function Orders.requestSync(manual)
