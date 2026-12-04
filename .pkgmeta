@@ -5,12 +5,17 @@ package-as: ForeverCraftOrder
 
 enable-nolib-creation: no
 
+# Written by .github/changelog.sh in the release workflow (commits since the last tag,
+# without the Co-Authored-By trailers).
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
 move-folders:
   ForeverCraftOrder/ForeverCraftOrder: ForeverCraftOrder
 
 ignore:
   - README.md
-  - CHANGELOG.md
   - tests
   - docs
   - release.ps1

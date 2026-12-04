@@ -42,6 +42,11 @@ jobs:
         with:
           fetch-depth: 0   # full history: the changelog is built from the commits
 
+      # The packager's own changelog keeps the "Co-Authored-By:" trailers of the
+      # commits: ours drops them, and the packager uses it (manual-changelog).
+      - name: Changelog
+        run: bash .github/changelog.sh "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+
       # v2.7.0 is the first packager release that reads "## Interface: 16001" as
       # WoW Forever (CurseForge game version 1.60.x), not as retail.
       - name: Package and upload

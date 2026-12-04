@@ -5,8 +5,9 @@ CLAUDE.md
 .vscode/
 .idea/
 
-# Sortie du packager en local
+# Sortie du packager en local, changelog généré à la publication
 .release/
+CHANGELOG.md
 
 # Artefacts OS
 .DS_Store
