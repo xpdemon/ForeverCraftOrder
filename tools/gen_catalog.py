@@ -5,6 +5,7 @@ data/raw/ (not in git):
   SkillLine.enUS.csv, SkillLine.frFR.csv   profession names
   SkillLineAbility.csv                     profession -> recipe spell
   SpellEffect.csv                          recipe spell -> item created (effect 24) or enchant (53)
+  SpellReagents.csv                        recipe spell -> reagents and counts (optional)
 
 Run from the project root:  python tools/gen_catalog.py [build]
 Only IDs are stored: the game gives the names, icons and links, in the player's language.
@@ -35,20 +36,42 @@ effects = collections.defaultdict(list)
 for r in rows("SpellEffect.csv"):
     effects[int(r["SpellID"])].append(r)
 
+# recipe spell -> [(reagent item, count), ...]
+spell_reagents = {}
+if os.path.exists(os.path.join(RAW, "SpellReagents.csv")):
+    for r in rows("SpellReagents.csv"):
+        out = []
+        for i in range(8):
+            item, n = int(r.get("Reagent_%d" % i) or 0), int(r.get("ReagentCount_%d" % i) or 0)
+            if item > 0 and n > 0:
+                out.append((item, n))
+        if out:
+            spell_reagents[int(r["SpellID"])] = out
+else:
+    print("SpellReagents.csv absent : catalogue sans composants")
+
 catalog = {p: {"items": set(), "enchants": set()} for p in PROFESSIONS}
+reagents = {}   # recipe key (item ID, or "e" + enchant spell) -> (skill rank, reagents)
 for r in rows("SkillLineAbility.csv"):
     line = int(r["SkillLine"])
     if line not in catalog:
         continue
     spell = int(r["Spell"])
+    key = None
     for e in effects.get(spell, []):
         kind = int(e["Effect"])
         if kind == CREATE_ITEM and int(e["EffectItemType"]) > 0:
-            catalog[line]["items"].add(int(e["EffectItemType"]))
+            key = int(e["EffectItemType"])
+            catalog[line]["items"].add(key)
             break
         if kind == ENCHANT_ITEM:
+            key = "e%d" % spell
             catalog[line]["enchants"].add(spell)
             break
+    # an item made by several recipes: the reagents of the lowest-rank one
+    rank = int(r["MinSkillLineRank"] or 0)
+    if key is not None and spell in spell_reagents and (key not in reagents or rank < reagents[key][0]):
+        reagents[key] = (rank, spell_reagents[spell])
 
 
 def numbers(values):
@@ -90,9 +113,18 @@ for p in PROFESSIONS:
     lua.append("  },")
 lua.append("}")
 lua.append("")
+lua.append("-- reagents per craft: [item ID] or e<enchant spell> = { reagent item, count, reagent item, count, ... }")
+lua.append("ns.REAGENTS = {")
+def sort_key(k):
+    return (1, int(k[1:])) if isinstance(k, str) else (0, k)
+for k in sorted(reagents, key=sort_key):
+    flat = ", ".join("%d, %d" % (i, n) for i, n in reagents[k][1])
+    lua.append("  %s = { %s }," % (k if isinstance(k, str) else "[%d]" % k, flat))
+lua.append("}")
+lua.append("")
 
 with io.open(OUT, "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(lua))
 for p in PROFESSIONS:
     print("%-16s %4d objets, %3d enchantements" % (names[p]["frFR"], len(catalog[p]["items"]), len(catalog[p]["enchants"])))
-print("total", total, "->", os.path.relpath(OUT, ROOT))
+print("total", total, "recettes,", len(reagents), "avec composants ->", os.path.relpath(OUT, ROOT))

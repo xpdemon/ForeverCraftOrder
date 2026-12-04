@@ -12,10 +12,13 @@ local T = function(...) return ns.T(...) end
 local W, H, ROW_H = 640, 480, 44
 local frame, scroll, content, emptyText, statusText, title, optionsButton
 local TABS = { "board", "mine", "jobs" }
-local LIST_TOP = { board = -88, mine = -150, jobs = -60 }
+local LIST_TOP = { board = -88, mine = -186, jobs = -60 }
+local MAX_REAGENTS = 8
 local tabButtons, rows, form = {}, {}, {}
 local current = "board"
 local matsMode = 0
+local provided = 0          -- reagents the buyer gives, bit i-1 for reagent i (see ns.reagents)
+local formKey               -- the recipe in the form, to start its reagents afresh when it changes
 local requested = {}
 
 -- ---------------------------------------------------------------------------
@@ -43,7 +46,30 @@ local function itemText(id, link, spellID)
 end
 
 local function detailText(o)
-  return T("DETAIL", o.qty or 1, ns.matsText(o.mats), ns.goldText(o.tip))
+  return T("DETAIL", o.qty or 1, ns.matsText(o.mats, o), ns.goldText(o.tip))
+end
+
+local function reagentName(id)
+  local name = ns.itemName(id)
+  if name then return name end
+  if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+  return T("ITEM_LOADING", tostring(id))
+end
+
+-- Tooltip lines: each reagent of the order, its count, and who brings it.
+function UI.addReagentLines(o)
+  local list = ns.reagents(o.itemID, o.spellID)
+  if not list then return end
+  local qty = o.qty or 1
+  GameTooltip:AddLine(" ")
+  GameTooltip:AddLine(qty > 1 and T("R_TITLE_QTY", qty) or T("R_TITLE"), 1, 0.82, 0)
+  for i, r in ipairs(list) do
+    local gives = o.mats and ns.givesReagent(o, i)
+    local right, cr, cg, cb = "", 1, 1, 1
+    if gives == true then right, cr, cg, cb = T("R_GIVEN"), 0.4, 1, 0.4
+    elseif gives == false then right, cr, cg, cb = T("R_CRAFTER"), 1, 0.6, 0.25 end
+    GameTooltip:AddDoubleLine(r.n * qty .. " x " .. reagentName(r.id), right, 1, 1, 1, cr, cg, cb)
+  end
 end
 
 -- Every click in the window is a hardware event: the one moment the addon channel may be joined.
@@ -140,6 +166,7 @@ local function getRow(i)
     if not (self.itemID or self.spellID) then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     if self.spellID then GameTooltip:SetSpellByID(self.spellID) else GameTooltip:SetItemByID(self.itemID) end
+    if self.order then UI.addReagentLines(self.order) end
     GameTooltip:Show()
   end)
   r:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -149,7 +176,7 @@ end
 
 -- d = { itemID or spellID, name, detail, meta, actions = { {label, fn, disabled}, ... } } (actions right to left)
 local function setRow(r, d)
-  r.itemID, r.spellID = d.itemID, d.spellID
+  r.itemID, r.spellID, r.order = d.itemID, d.spellID, d.order
   r.icon:SetTexture(ns.craftIcon(d))
   r.name:SetText(d.name)
   r.detail:SetText(d.detail)
@@ -181,7 +208,7 @@ local function boardData()
     local craft = can == true and ("   |cff40ff40" .. T("CAN_CRAFT") .. "|r")
       or (can == false and ("   |cff888888" .. T("CANT_CRAFT") .. "|r") or "")
     out[#out + 1] = {
-      itemID = s.itemID, spellID = s.spellID,
+      itemID = s.itemID, spellID = s.spellID, order = s,
       name = itemText(s.itemID, s.link, s.spellID),
       detail = detailText(s) .. craft,
       meta = ns.shortName(s.owner) .. " · " .. ns.ageText(s.postedAt) .. (s.via == "sync" and (" · " .. T("RELAYED")) or "")
@@ -223,7 +250,7 @@ local function mineData()
         { label = T("CANCEL"), fn = function() ns.Orders.cancel(id) end },
       }
     end
-    out[#out + 1] = { itemID = o.itemID, spellID = o.spellID, name = itemText(o.itemID, o.link, o.spellID),
+    out[#out + 1] = { itemID = o.itemID, spellID = o.spellID, order = o, name = itemText(o.itemID, o.link, o.spellID),
       detail = detailText(o), meta = meta, actions = actions }
   end
   return out, T("EMPTY_MINE")
@@ -234,7 +261,7 @@ local function jobsData()
   for _, s in ipairs(ns.Orders.jobs()) do
     local k = ns.Orders.key(s.owner, s.id)
     out[#out + 1] = {
-      itemID = s.itemID, spellID = s.spellID,
+      itemID = s.itemID, spellID = s.spellID, order = s,
       name = itemText(s.itemID, s.link, s.spellID),
       detail = detailText(s),
       meta = T("JOB_META", ns.shortName(s.owner), ns.ageText(s.acceptedAt)),
@@ -253,7 +280,51 @@ local DATA = { board = boardData, mine = mineData, jobs = jobsData }
 -- ---------------------------------------------------------------------------
 -- order form (mine)
 
+-- The reagents of the recipe in the form (nil if none chosen or unknown), and the recipe.
+local function formReagents()
+  local craft = ns.craftFromText(form.item:GetText())
+  return craft and ns.reagents(craft.itemID, craft.spellID), craft
+end
+
+local function allMask(list) return 2 ^ #list - 1 end
+
+local function refreshReagents()
+  local list, craft = formReagents()
+  local key = craft and (craft.spellID and ("e" .. craft.spellID) or craft.itemID)
+  if key ~= formKey then
+    -- another recipe: its reagents follow the choice made above
+    formKey = key
+    provided = (list and matsMode == 1) and allMask(list) or 0
+  end
+  local qty = tonumber(form.qty:GetText()) or 1
+  form.rLabel:SetText(T("F_REAGENTS"))
+  for i = 1, MAX_REAGENTS do
+    local b, r = form.reagents[i], list and list[i]
+    if r then
+      local given = math.floor(provided / 2 ^ (i - 1)) % 2 == 1
+      b.reagent = r
+      b.given = given
+      b.icon:SetTexture(ns.itemIcon(r.id) or 134400)
+      b.icon:SetDesaturated(not given)
+      b.icon:SetAlpha(given and 1 or 0.45)
+      b.check:SetShown(given)
+      b.count:SetText(r.n * qty)
+      b:Show()
+    else
+      b.reagent = nil
+      b:Hide()
+    end
+  end
+  if not craft then form.rHint:SetText("|cff888888" .. T("F_REAGENTS_NONE") .. "|r")
+  elseif not list then form.rHint:SetText("|cff888888" .. T("F_REAGENTS_UNKNOWN") .. "|r")
+  else form.rHint:SetText("|cff888888" .. T("F_REAGENTS_HINT") .. "|r") end
+  form.rHint:ClearAllPoints()
+  if list then form.rHint:SetPoint("LEFT", form.reagents[math.min(#list, MAX_REAGENTS)], "RIGHT", 10, 0)
+  else form.rHint:SetPoint("LEFT", form.rLabel, "LEFT", 100, 0) end
+end
+
 local function refreshForm()
+  refreshReagents()
   form.l1:SetText(T("F_ITEM"))
   form.l2:SetText(T("F_QTY"))
   form.l3:SetText(T("F_TIP"))
@@ -290,7 +361,7 @@ local function publish()
     local link = ns.linkInText(text)
     if not (link and ns.craftFromText(link).spellID == craft.spellID) then link = ns.spellLink(craft.spellID) end
     if not link then ns.say(T("F_NOT_FOUND", craft.spellID)); return end
-    local o, err = ns.Orders.create(nil, link, qty, matsMode, tip, craft.spellID)
+    local o, err = ns.Orders.create(nil, link, qty, matsMode, tip, craft.spellID, provided)
     if not o then ns.say(T("F_FAILED", err)); return end
     done()
     return
@@ -299,7 +370,7 @@ local function publish()
   ns.loadItem(id, function()
     local link = ns.itemLink(id)
     if not link then ns.say(T("F_NOT_FOUND", id)); return end
-    local o, err = ns.Orders.create(id, link, qty, matsMode, tip)
+    local o, err = ns.Orders.create(id, link, qty, matsMode, tip, nil, provided)
     if not o then ns.say(T("F_FAILED", err)); return end
     done()
   end)
@@ -318,7 +389,7 @@ local function buildForm()
   local p = CreateFrame("Frame", nil, frame)
   p:SetPoint("TOPLEFT", 14, -56)
   p:SetPoint("TOPRIGHT", -14, -56)
-  p:SetHeight(88)
+  p:SetHeight(122)
   form.panel = p
 
   form.l1 = makeLabel(p)
@@ -344,6 +415,7 @@ local function buildForm()
   form.qty = makeBox(p, 36, true)
   form.qty:SetPoint("LEFT", form.l2, "RIGHT", 8, 0)
   form.qty:SetText("1")
+  form.qty:SetScript("OnTextChanged", function() refreshReagents() end)
 
   form.l3 = makeLabel(p)
   form.l3:SetPoint("LEFT", form.qty, "RIGHT", 14, 0)
@@ -356,7 +428,7 @@ local function buildForm()
   form.matsLabel:SetPoint("LEFT", p, "TOPLEFT", 0, -36)
   form.mats = {}
   for m = 0, 2 do
-    local r = makeRadio(p, function() matsMode = m; refreshForm() end)
+    local r = makeRadio(p, function() UI.setMats(m) end)
     if m == 0 then r:SetPoint("LEFT", p, "TOPLEFT", 100, -36)
     else r:SetPoint("LEFT", form.mats[m - 1].label, "RIGHT", 18, 0) end
     form.mats[m] = r
@@ -369,6 +441,43 @@ local function buildForm()
   form.toTrade:SetPoint("LEFT", p, "TOPLEFT", 100, -62)
   form.toAddon = makeRadio(p, function() ns.Chat.setTarget("addon") end)
   form.toAddon:SetPoint("LEFT", form.toTrade.label, "RIGHT", 18, 0)
+
+  -- reagents of the recipe: a click says who brings each one
+  form.rLabel = makeLabel(p)
+  form.rLabel:SetPoint("LEFT", p, "TOPLEFT", 0, -98)
+  form.reagents = {}
+  for i = 1, MAX_REAGENTS do
+    local b = CreateFrame("Button", nil, p)
+    b:SetSize(28, 28)
+    if i == 1 then b:SetPoint("LEFT", p, "TOPLEFT", 100, -98)
+    else b:SetPoint("LEFT", form.reagents[i - 1], "RIGHT", 4, 0) end
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetAllPoints()
+    b.check = b:CreateTexture(nil, "OVERLAY")
+    b.check:SetSize(14, 14)
+    b.check:SetPoint("TOPRIGHT", 4, 4)
+    b.check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+    b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+    b.count:SetPoint("BOTTOMRIGHT", -1, 1)
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.2)
+    b:SetScript("OnClick", clicked(function() UI.toggleReagent(i) end))
+    b:SetScript("OnEnter", function(self)
+      if not self.reagent then return end
+      GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+      GameTooltip:SetItemByID(self.reagent.id)
+      GameTooltip:AddLine(" ")
+      if self.given then GameTooltip:AddLine(T("R_YOU_GIVE"), 0.4, 1, 0.4)
+      else GameTooltip:AddLine(T("R_CRAFTER_GIVES"), 1, 0.6, 0.25) end
+      GameTooltip:AddLine(T("R_CLICK"), 0.8, 0.8, 0.8)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    b:Hide()
+    form.reagents[i] = b
+  end
+  form.rHint = makeLabel(p, "", "GameFontHighlightSmall")
 
   form.publish = makeButton(p, 120)
   form.publish:SetPoint("RIGHT", p, "TOPRIGHT", 0, -36)
@@ -516,6 +625,28 @@ function UI.useCraft(link)
 end
 
 function UI.formItemText() return form.item and form.item:GetText() or "" end
+
+-- Mats choice in the form: none, all, or some (then the reagents say which).
+function UI.setMats(m)
+  matsMode = m
+  local list = formReagents()
+  if list then
+    if m == 0 then provided = 0 elseif m == 1 then provided = allMask(list) end
+  end
+  refreshForm()
+end
+
+-- A reagent clicked: the buyer gives it, or not; the mats choice follows.
+function UI.toggleReagent(i)
+  local list = formReagents()
+  if not (list and list[i]) then return end
+  local bit = 2 ^ (i - 1)
+  if math.floor(provided / bit) % 2 == 1 then provided = provided - bit else provided = provided + bit end
+  matsMode = provided == 0 and 0 or (provided == allMask(list) and 1 or 2)
+  refreshForm()
+end
+
+function UI.formMats() return matsMode, provided end
 
 -- Opens the window on a tab ("board", "mine" or "jobs").
 function UI.show(tab)

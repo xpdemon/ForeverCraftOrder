@@ -25,7 +25,50 @@ local DEFAULTS = {
   minimapAngle = 200,       -- its place around the minimap, in degrees
 }
 
-function ns.matsText(m) return ns.T("MATS_" .. tostring(m)) end
+-- ---------------------------------------------------------------------------
+-- Reagents (from the catalog). An order says which ones the buyer gives: mats 0 none,
+-- 1 all, 2 some; with 2, `provided` is a mask, bit i-1 for reagent i in the catalog's order.
+
+-- The reagents of one craft: { {id = item, n = count}, ... }, or nil if unknown.
+function ns.reagents(itemID, spellID)
+  local flat = ns.REAGENTS and ns.REAGENTS[spellID and ("e" .. spellID) or itemID]
+  if not flat then return nil end
+  local out = {}
+  for i = 1, #flat - 1, 2 do out[#out + 1] = { id = flat[i], n = flat[i + 1] } end
+  return out
+end
+
+local function bitSet(mask, i) return math.floor(mask / 2 ^ (i - 1)) % 2 == 1 end
+
+-- Whether the buyer gives reagent i of order o: true, false, or nil (not said).
+function ns.givesReagent(o, i)
+  if o.mats == 1 then return true end
+  if o.mats == 0 then return false end
+  if o.provided then return bitSet(o.provided, i) end
+  return nil
+end
+
+-- A mask read from a message, kept only if it means "some" for this recipe.
+function ns.checkProvided(mats, provided, itemID, spellID)
+  provided = tonumber(provided)
+  local list = ns.reagents(itemID, spellID)
+  if mats ~= 2 or not provided or not list or provided % 1 ~= 0 then return nil end
+  if provided <= 0 or provided >= 2 ^ #list - 1 then return nil end
+  return provided
+end
+
+-- "mats provided", or "mats provided: 2 of 3" when the order says which.
+function ns.matsText(m, o)
+  if m == 2 and o and o.provided then
+    local list = ns.reagents(o.itemID, o.spellID)
+    if list then
+      local n = 0
+      for i = 1, #list do if bitSet(o.provided, i) then n = n + 1 end end
+      return ns.T("MATS_PART", n, #list)
+    end
+  end
+  return ns.T("MATS_" .. tostring(m))
+end
 
 -- ---------------------------------------------------------------------------
 -- Values the game may hand us as "secret" (Midnight client) are never compared.

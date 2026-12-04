@@ -140,6 +140,7 @@ local function showTooltip(self)
     for i = 1, math.min(#who, 10) do GameTooltip:AddLine(ns.shortName(who[i]), 1, 1, 1) end
     if #who > 10 then GameTooltip:AddLine("...", 1, 1, 1) end
   end
+  if ns.UI then ns.UI.addReagentLines({ itemID = e.itemID, spellID = e.spellID, qty = 1 }) end
   GameTooltip:AddLine(" ")
   GameTooltip:AddLine(T("CAT_PICK_TT"), 0.8, 0.8, 0.8)
   GameTooltip:Show()

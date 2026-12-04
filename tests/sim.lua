@@ -927,6 +927,68 @@ do
   smith.online = false; buyer.online = false
 end
 
+section("Composants : le client dit lesquels il fournit")
+do
+  -- Pierre à aiguiser grossière: 1 pierre brute, 1 pierre (pour le test), un enchantement à 3 composants
+  local R = { [2862] = { 2836, 1, 2835, 2 }, e7418 = { 10940, 1, 10938, 2, 2589, 1 } }
+  local buyer = newClient("Fournisseur", { ui = true })
+  local smith = newClient("Forgeur")
+  for _, c in ipairs({ buyer, smith }) do c.ns.REAGENTS = R end
+  local list = buyer.ns.reagents(2862)
+  check(list and #list == 2 and list[2].id == 2835 and list[2].n == 2, "composants d'une recette lus dans le catalogue")
+  check(buyer.ns.reagents(99999) == nil, "recette inconnue : pas de composants")
+
+  -- the form: a reagent clicked sets the mats choice
+  local UI = buyer.ns.UI
+  UI.show("mine")
+  UI.useCraft(itemLink(2862))
+  UI.setMats(0)
+  UI.toggleReagent(2)
+  local m, mask = UI.formMats()
+  check(m == 2 and mask == 2, "un composant coché sur deux : compos en partie")
+  UI.toggleReagent(1)
+  m, mask = UI.formMats()
+  check(m == 1 and mask == 3, "tous cochés : compos fournies")
+  UI.setMats(0)
+  m, mask = UI.formMats()
+  check(m == 0 and mask == 0, "sans compos : tout décoché")
+
+  -- the order carries which ones
+  local o = buyer.ns.Orders.create(2862, itemLink(2862), 3, 2, 0, nil, 2)
+  check(o.mats == 2 and o.provided == 2, "commande : composant 2 fourni")
+  advance(0.1)
+  check(buyer.box and buyer.box:find("<FCO:" .. o.id .. ":3:2:0:2>", 1, true) ~= nil, "le tag porte les composants fournis")
+  check(buyer.box:find("compos fournies : 1 sur 2", 1, true) ~= nil, "la ligne dit combien sont fournis")
+  pressEnter(buyer)
+  local k = buyer.full .. "#" .. o.id
+  local s = smith.ns.db.seen[k]
+  check(s and s.provided == 2, "l'artisan sait lesquels sont fournis")
+  check(smith.ns.givesReagent(s, 1) == false and smith.ns.givesReagent(s, 2) == true, "composant par composant")
+  check(smith.ns.matsText(s.mats, s) == "compos fournies : 1 sur 2", "texte de la liste")
+
+  -- relayed by sync
+  local late = newClient("EnRetard")
+  late.ns.REAGENTS = R
+  late.ns.db.peers[smith.full] = W.server
+  late.ns.Orders.requestSync(false)
+  advance(1)
+  check(late.ns.db.seen[k] and late.ns.db.seen[k].provided == 2, "synchro : les composants fournis suivent")
+
+  -- all or none ticked become "all" / "none"; a bad mask is dropped
+  local all = buyer.ns.Orders.create(2862, itemLink(2862), 1, 2, 0, nil, 3)
+  check(all.mats == 1 and all.provided == nil, "tout coché : compos fournies")
+  local p = smith.ns.Chat.parse("Cherche artisan : " .. itemLink(2862) .. " <FCO:zz01:1:2:0:7>")
+  smith.ns.Orders.onSeen("Quelqu'un", p, "chat")
+  check(smith.ns.db.seen[smith.ns.Orders.key("Quelqu'un", "zz01")].provided == nil, "masque impossible ignoré")
+  check(smith.ns.Chat.parse("Cherche artisan : " .. itemLink(2862) .. " <FCO:zz02:1:2:0>").provided == nil, "ancien tag toujours lu")
+
+  local ok, err = pcall(UI.addReagentLines, s)
+  check(ok, "infobulle des composants" .. (ok and "" or (" : " .. tostring(err))))
+  ok, err = pcall(UI.show, "mine")
+  check(ok, "formulaire avec composants" .. (ok and "" or (" : " .. tostring(err))))
+  buyer.online = false; smith.online = false; late.online = false
+end
+
 section("Interface : construction et affichage des trois onglets")
 do
   local ui = newClient("Iris", { ui = true, recipes = { 2000 } })

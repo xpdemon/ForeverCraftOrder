@@ -28,6 +28,11 @@ fonte du Minage), avec une recherche par nom. Un clic met l'objet ou l'enchantem
 pas besoin de l'avoir sur soi ni d'en voir un lien. Les noms et icônes viennent du jeu, dans sa langue
 (ceux des objets arrivent du serveur au fil de l'affichage).
 
+**Composants** : le formulaire montre les composants de la recette choisie (tirés du catalogue). Un clic
+sur chacun dit si tu le fournis ou si l'artisan l'apporte ; « Sans compos » et « Compos fournies »
+décochent ou cochent tout. L'artisan voit « compos fournies : 1 sur 3 » et, au survol de la commande, la
+liste des composants avec les quantités et qui apporte quoi.
+
 **Enchantements** : une commande peut demander un enchantement au lieu d'un objet (catalogue, shift-clic
 sur un lien d'enchantement, ou `enchant:ID`). L'artisan voit « Tu sais le faire » s'il le connaît.
 
@@ -156,12 +161,12 @@ Mis en place une fois pour toutes :
 ## Régénérer le catalogue
 
 `ForeverCraftOrder/Catalog.lua` est généré à partir des tables du client Forever, exportées en CSV depuis
-wago.tools (onglet DB2, build Forever) : `SkillLineAbility`, `SpellEffect`, `SkillLine` (EN et FR). Les
-mettre dans `data/raw/` (`SkillLine.enUS.csv`, `SkillLine.frFR.csv`, `SkillLineAbility.csv`,
-`SpellEffect.csv` ; dossier hors git), puis :
+wago.tools (onglet DB2, build Forever) : `SkillLineAbility`, `SpellEffect`, `SpellReagents`, `SkillLine`
+(EN et FR). Les mettre dans `data/raw/` (`SkillLine.enUS.csv`, `SkillLine.frFR.csv`, `SkillLineAbility.csv`,
+`SpellEffect.csv`, `SpellReagents.csv` ; dossier hors git), puis :
 
 ```powershell
-python tools\gen_catalog.py 1.60.1.71091
+python tools\gen_catalog.py 1.60.1.71139
 ```
 
 À refaire quand une mise à jour du jeu ajoute des recettes.
