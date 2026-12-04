@@ -1,0 +1,43 @@
+# Forever Craft Order
+
+**Crafting orders between players for WoW Forever**, in the spirit of retail's crafting orders.
+
+- **Post an order**: item (shift-click or drag it), quantity, materials provided (none / all / some) and a tip.
+- **Crafters with the addon** see every order in a list, with "You can craft it" for the recipes they know. One click on **Accept**: first come, first served.
+- **Get in touch**: Whisper / Invite buttons, alerts on both sides, "My jobs" tab for the crafter.
+- Orders are posted in **Trade** or in the addon's **own channel** (your choice in the options).
+- English and French interface. Minimap button, `/fco` command.
+
+## How it works
+
+On Forever realms, addons can neither write in chat nor send hidden messages in channels. So the addon **prepares the order line in your chat box and you press Enter**: it is a normal message typed by you, readable by everyone, with a small tag that the addon reads. Accepting, confirming and syncing go through addon whispers, which are allowed.
+
+## Commands
+
+- `/fco` — open the window (also the minimap button)
+- `/fco new` — new order
+- `/fco options` — settings (also Esc > Options > AddOns)
+- `/fco sync` — ask other users for the orders they know
+- `/fco minimap` — show or hide the minimap button
+- `/fco test` — test mode with a single account (a fake customer and crafter)
+
+## Limits
+
+- Nothing guarantees the trade itself: use trade window or cash-on-delivery mail.
+- Only players online and in the same channel see an order live; syncing and reposting make up for it.
+- Enchants (no item crafted) are not supported yet.
+
+---
+
+# Forever Craft Order (FR)
+
+**Commandes de craft entre joueurs pour WoW Forever**, sur le modèle des commandes de retail.
+
+- **Publie une commande** : objet, quantité, compos fournies ou non, pourboire.
+- **Les artisans qui ont l'addon** la voient dans une liste (avec « Tu sais le faire ») et l'acceptent en un clic.
+- **Mise en relation** : boutons Chuchoter / Inviter, alertes des deux côtés.
+- Publication dans **Commerce** ou dans le **canal de l'addon**. Interface en français et en anglais.
+
+Le jeu interdit aux addons d'écrire dans le chat : l'addon prépare la ligne, **tu appuies sur Entrée**.
+
+Source : https://github.com/xpdemon/ForeverCraftOrder
