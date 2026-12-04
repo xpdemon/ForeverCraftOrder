@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Writes CHANGELOG.md for the tag being released: the commits since the previous tag,
-# in the packager's format, without the "Co-Authored-By:" trailers.
+# in the packager's format, without the "Co-Authored-By:" trailers. If docs/releases/<tag>.md
+# exists, its hand-written notes are used instead of the commit list.
 # Usage: .github/changelog.sh <tag> [owner/repo]
 set -euo pipefail
 tag="$1"
@@ -19,6 +20,11 @@ date=$(git log -1 --format=%cs "$tag")
     echo "[Full Changelog](https://github.com/$repo/commits/$tag) [Previous Releases](https://github.com/$repo/releases)"
   fi
   echo
+  # hand-written notes for this version, when there are some
+  if [ -f "docs/releases/$tag.md" ]; then
+    cat "docs/releases/$tag.md"
+    exit 0
+  fi
   git log "$range" --pretty=format:'###%B%n' \
     | grep -v -i '^[[:space:]]*co-authored-by:' \
     | sed -e 's/^/    /' -e 's/^ *$//' -e 's/^    ###/- /' -e '/^[[:space:]]*$/d' -e 's/$/  /'
