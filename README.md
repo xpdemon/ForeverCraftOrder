@@ -31,7 +31,9 @@ pas besoin de l'avoir sur soi ni d'en voir un lien. Les noms et icônes viennent
 **Composants** : le formulaire montre les composants de la recette choisie (tirés du catalogue). Un clic
 sur chacun dit si tu le fournis ou si l'artisan l'apporte ; « Sans compos » et « Compos fournies »
 décochent ou cochent tout. L'artisan voit « compos fournies : 1 sur 3 » et, au survol de la commande, la
-liste des composants avec les quantités et qui apporte quoi.
+liste des composants avec les quantités et qui apporte quoi. Un objet qui se fait de plusieurs façons (Barre d'or : fonte
+du minerai ou transmutation du fer) n'a pas de liste : la commande nomme l'objet, pas la recette, donc on
+garde les trois choix.
 
 **Enchantements** : une commande peut demander un enchantement au lieu d'un objet (catalogue, shift-clic
 sur un lien d'enchantement, ou `enchant:ID`). L'artisan voit « Tu sais le faire » s'il le connaît.

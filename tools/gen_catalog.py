@@ -52,6 +52,7 @@ else:
 
 catalog = {p: {"items": set(), "enchants": set()} for p in PROFESSIONS}
 reagents = {}   # recipe key (item ID, or "e" + enchant spell) -> (skill rank, reagents)
+variants = collections.defaultdict(set)   # recipe key -> the different reagent sets that make it
 for r in rows("SkillLineAbility.csv"):
     line = int(r["SkillLine"])
     if line not in catalog:
@@ -68,7 +69,9 @@ for r in rows("SkillLineAbility.csv"):
             key = "e%d" % spell
             catalog[line]["enchants"].add(spell)
             break
-    # an item made by several recipes: the reagents of the lowest-rank one
+    if key is not None and spell in spell_reagents:
+        variants[key].add(tuple(sorted(spell_reagents[spell])))
+    # the same item made by several recipes with the same reagents: the lowest-rank one
     rank = int(r["MinSkillLineRank"] or 0)
     if key is not None and spell in spell_reagents and (key not in reagents or rank < reagents[key][0]):
         reagents[key] = (rank, spell_reagents[spell])
@@ -113,6 +116,12 @@ for p in PROFESSIONS:
     lua.append("  },")
 lua.append("}")
 lua.append("")
+# An order names the item, not the recipe: an item made from different reagents (Gold Bar,
+# smelted from ore or transmuted from iron) has no reagent list, the buyer picks none/all/some.
+ambiguous = [k for k, v in variants.items() if len(v) > 1]
+for k in ambiguous:
+    reagents.pop(k, None)
+
 lua.append("-- reagents per craft: [item ID] or e<enchant spell> = { reagent item, count, reagent item, count, ... }")
 lua.append("ns.REAGENTS = {")
 def sort_key(k):
@@ -127,4 +136,5 @@ with io.open(OUT, "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(lua))
 for p in PROFESSIONS:
     print("%-16s %4d objets, %3d enchantements" % (names[p]["frFR"], len(catalog[p]["items"]), len(catalog[p]["enchants"])))
-print("total", total, "recettes,", len(reagents), "avec composants ->", os.path.relpath(OUT, ROOT))
+print("total", total, "recettes,", len(reagents), "avec composants,", len(ambiguous),
+      "faites de plusieurs façons (sans liste) ->", os.path.relpath(OUT, ROOT))
