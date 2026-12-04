@@ -9,10 +9,11 @@ local UI = {}
 ns.UI = UI
 
 local T = function(...) return ns.T(...) end
-local W, H, ROW_H = 660, 540, 48
+local W, H, ROW_H = 660, 580, 48
 local frame, scroll, content, emptyText, statusText, title, optionsButton
 local TABS = { "board", "mine", "jobs" }
-local LIST_TOP = { board = -126, mine = -252, jobs = -92 }
+local LIST_TOP = { board = -126, mine = -270, jobs = -92 }
+local ROWS = { -12, -44, -76, -108, -140 }   -- the order form's lines (centres)
 local MAX_REAGENTS = 8
 local tabButtons, rows, form = {}, {}, {}
 local current = "board"
@@ -356,27 +357,23 @@ end
 
 
 local function buildForm()
-  -- labels above their fields, one line per question
+  -- one line per question: the question on the left, the answer from COL on
   local p = CreateFrame("Frame", nil, frame)
   p:SetPoint("TOPLEFT", 18, -96)
   p:SetPoint("TOPRIGHT", -18, -96)
-  p:SetHeight(140)
+  p:SetHeight(156)
   form.panel = p
-  local function fieldLabel(x)
-    local l = Th.text(p, Th.F.muted)
-    l:SetPoint("TOPLEFT", x, 0)
-    return l
-  end
+  local COL = 110
   local function rowLabel(y)
     local l = Th.text(p, Th.F.muted)
     l:SetPoint("LEFT", p, "TOPLEFT", 0, y)
     return l
   end
-  local COL = 110 -- where the choices start
 
-  form.l1 = fieldLabel(0)
-  form.item = Th.input(p, 236)
-  form.item:SetPoint("TOPLEFT", 0, -16)
+  -- what: the box, its icon, the catalog next to it
+  form.l1 = rowLabel(ROWS[1])
+  form.item = Th.input(p, 280)
+  form.item:SetPoint("LEFT", p, "TOPLEFT", COL, ROWS[1])
   form.item:HookScript("OnTextChanged", refreshForm)
   form.item:SetScript("OnReceiveDrag", itemFromCursor)
   form.item:SetScript("OnMouseUp", itemFromCursor)
@@ -390,20 +387,8 @@ local function buildForm()
   form.preview = p:CreateTexture(nil, "ARTWORK")
   form.preview:SetSize(24, 24)
   form.preview:SetPoint("LEFT", form.item, "RIGHT", 6, 0)
-
-  form.l2 = fieldLabel(278)
-  form.qty = Th.input(p, 46, true)
-  form.qty:SetPoint("TOPLEFT", 278, -16)
-  form.qty:SetText("1")
-  form.qty:HookScript("OnTextChanged", function() refreshReagents() end)
-
-  form.l3 = fieldLabel(336)
-  form.tip = Th.input(p, 70, true)
-  form.tip:SetPoint("TOPLEFT", 336, -16)
-  form.tip:SetText("0")
-
-  form.catalog = Th.button(p, 96, nil, "secondary")
-  form.catalog:SetPoint("TOPLEFT", 418, -16)
+  form.catalog = Th.button(p, 110, nil, "secondary")
+  form.catalog:SetPoint("LEFT", form.item, "RIGHT", 38, 0)
   form.catalog:SetScript("OnClick", clicked(function() ns.Browse.toggle() end))
   form.catalog:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -413,25 +398,33 @@ local function buildForm()
   end)
   form.catalog:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-  form.publish = Th.button(p, 96, nil, "primary")
-  form.publish:SetPoint("TOPRIGHT", 0, -16)
-  form.publish:SetScript("OnClick", clicked(publish))
+  -- how many, and the tip
+  form.l2 = rowLabel(ROWS[2])
+  form.qty = Th.input(p, 50, true)
+  form.qty:SetPoint("LEFT", p, "TOPLEFT", COL, ROWS[2])
+  form.qty:SetText("1")
+  form.qty:HookScript("OnTextChanged", function() refreshReagents() end)
+  form.l3 = Th.text(p, Th.F.muted)
+  form.l3:SetPoint("LEFT", form.qty, "RIGHT", 24, 0)
+  form.tip = Th.input(p, 80, true)
+  form.tip:SetPoint("LEFT", form.l3, "RIGHT", 10, 0)
+  form.tip:SetText("0")
 
   -- mats: three chips
-  form.matsLabel = rowLabel(-62)
+  form.matsLabel = rowLabel(ROWS[3])
   form.mats = {}
   for m = 0, 2 do
     form.mats[m] = Th.chip(p, clicked(function() UI.setMats(m) end))
   end
-  form.mats[0]:SetPoint("LEFT", p, "TOPLEFT", COL, -62)
+  form.mats[0]:SetPoint("LEFT", p, "TOPLEFT", COL, ROWS[3])
 
   -- reagents of the recipe: a click says who brings each one
-  form.rLabel = rowLabel(-94)
+  form.rLabel = rowLabel(ROWS[4])
   form.reagents = {}
   for i = 1, MAX_REAGENTS do
     local b = CreateFrame("Button", nil, p)
     b:SetSize(28, 28)
-    if i == 1 then b:SetPoint("LEFT", p, "TOPLEFT", COL, -94)
+    if i == 1 then b:SetPoint("LEFT", p, "TOPLEFT", COL, ROWS[4])
     else b:SetPoint("LEFT", form.reagents[i - 1], "RIGHT", 5, 0) end
     b.icon = b:CreateTexture(nil, "ARTWORK")
     b.icon:SetAllPoints()
@@ -460,14 +453,20 @@ local function buildForm()
   form.rHint = Th.text(p, Th.F.muted)
 
   -- where the line goes: two chips
-  form.targetLabel = rowLabel(-126)
+  form.targetLabel = rowLabel(ROWS[5])
   form.toTrade = Th.chip(p, clicked(function() ns.Chat.setTarget("trade") end))
-  form.toTrade:SetPoint("LEFT", p, "TOPLEFT", COL, -126)
+  form.toTrade:SetPoint("LEFT", p, "TOPLEFT", COL, ROWS[5])
   form.toAddon = Th.chip(p, clicked(function() ns.Chat.setTarget("addon") end))
 
+  -- the last step: post it
+  form.publish = Th.button(p, 120, nil, "primary")
+  form.publish:SetHeight(28)
+  form.publish:SetPoint("RIGHT", p, "TOPRIGHT", 0, ROWS[5])
+  form.publish:SetScript("OnClick", clicked(publish))
+
   form.line = Th.line(frame)
-  form.line:SetPoint("TOPLEFT", 16, -244)
-  form.line:SetPoint("TOPRIGHT", -16, -244)
+  form.line:SetPoint("TOPLEFT", 16, -262)
+  form.line:SetPoint("TOPRIGHT", -16, -262)
 
   -- shift-click on an item or an enchant while our box has the focus puts its link there
   local function onInsert(text)
