@@ -12,7 +12,8 @@ local UI_FILES = { "Theme.lua", "UI.lua", "Browse.lua", "Options.lua", "Minimap.
 -- world: clock, timers, network
 
 local W = { t = 1000, server = 1800000000, timers = {}, clients = {}, mail = {}, failures = 0, checks = 0,
-            kinds = {} }  -- [itemID] = the item's subclass, as the client's data gives it at once
+            kinds = {},   -- [itemID] = the item's subclass, as the client's data gives it at once
+            levels = {} } -- [itemID] = the level needed to use it
 
 local function addTimer(delay, fn, interval)
   local tm = { at = W.t + delay, fn = fn, interval = interval }
@@ -177,7 +178,7 @@ local function newClient(name, opts)
     end,
   }
   env.C_Item = {
-    GetItemInfo = function(id) return "Objet " .. id, itemLink(id) end,
+    GetItemInfo = function(id) return "Objet " .. id, itemLink(id), 1, 1, W.levels[id] or 0 end,
     GetItemIconByID = function() return 1 end,
     DoesItemExistByID = function() return true end,
     GetItemInfoInstant = function(id)
@@ -1342,6 +1343,18 @@ do
   for i = 1, 40 do bigArmor[i] = { itemID = i % 2 == 0 and 921 or 924, name = "Pièce " .. i, prof = forge } end
   got = labels(B.layout(bigArmor, false))
   check(got == ("[%s  ·  Cuir 40-] | [Mains 20+] | [Pieds 20+]"):format(p), "beaucoup de pièces : emplacements repliés au départ (" .. got .. ")")
+
+  -- in each category, from the lowest level needed to use it
+  W.levels[931], W.levels[932], W.levels[933] = 40, 12, 0
+  W.kinds[931], W.kinds[932], W.kinds[933], W.kinds[934] = "Haches", "Haches", "Haches", "Haches"
+  local axes = B.sort({
+    { itemID = 931, name = "A hache 40", prof = forge }, { itemID = 934, name = nil, prof = forge },
+    { itemID = 932, name = "Z hache 12", prof = forge }, { itemID = 933, name = "M hache 0", prof = forge },
+  })
+  got = labels(B.layout(axes, false))
+  check(got:find("[" .. p .. "  ·  Haches 4-] | M hache 0 | Z hache 12 | A hache 40", 1, true) == 1,
+    "triée par niveau d'utilisation, pas par nom (" .. got .. ")")
+  check(axes[4].itemID == 934, "un objet dont les données ne sont pas arrivées reste en dernier")
 
   local ok, err = pcall(B.show)
   check(ok, "catalogue affiché par catégories" .. (ok and "" or (" : " .. tostring(err))))

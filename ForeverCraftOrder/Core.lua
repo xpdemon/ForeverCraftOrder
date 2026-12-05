@@ -226,6 +226,14 @@ function ns.itemName(id)
   return (GetItemInfoF(id))
 end
 
+-- The level needed to use the item (0: none), or nil while its data is not in the client cache.
+function ns.itemMinLevel(id)
+  if not id then return nil end
+  local ok, name, _, _, _, req = pcall(GetItemInfoF, id)
+  if not ok or not ns.str(name) then return nil end
+  return tonumber(req) or 0
+end
+
 function ns.itemIcon(id)
   local f = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
   local icon = id and f and f(id)

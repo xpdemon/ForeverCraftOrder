@@ -77,8 +77,19 @@ local function qualityColor(id)
   return ns.Theme.quality(q)
 end
 
--- names already read (a search runs on every key typed: thousands of lookups otherwise)
-local itemNames, spellNames = {}, {}
+-- names and levels already read (a search runs on every key typed: thousands of lookups otherwise)
+local itemNames, spellNames, itemLevels = {}, {}, {}
+
+-- the level needed to use what the recipe makes (0: none, or an enchant), nil while loading
+local function useLevel(e)
+  if not e.itemID then return 0 end
+  local lv = itemLevels[e.itemID]
+  if lv == nil then
+    lv = ns.itemMinLevel(e.itemID)
+    itemLevels[e.itemID] = lv
+  end
+  return lv
+end
 
 -- With "my recipes" on, only what this character knows.
 local function shown(itemID, spellID)
@@ -234,12 +245,22 @@ function Browse.results(text)
       list[#list + 1] = e
     end
   end
+  Browse.sort(list)
+  return list, loading
+end
+
+-- Named ones first, by the level needed to use them (as each category then reads: from the
+-- lowest), then by name; loading ones last.
+function Browse.sort(list)
+  for _, e in ipairs(list) do e.level = e.name and useLevel(e) or nil end
   table.sort(list, function(a, b)
     if (a.name ~= nil) ~= (b.name ~= nil) then return a.name ~= nil end
+    local la, lb = a.level or 0, b.level or 0
+    if la ~= lb then return la < lb end
     if a.name and b.name and a.name ~= b.name then return a.name < b.name end
     return (a.itemID or a.spellID) < (b.itemID or b.spellID)
   end)
-  return list, loading
+  return list
 end
 
 -- A recipe picked: its link goes into the form, to order it ("order", a click on the row)
@@ -386,7 +407,9 @@ local function setRow(r, e)
   end
   local kind = e.spellID and T("CAT_ENCHANT") or itemKind(e.itemID)
   local where = profName(e.prof)
-  r.kind:SetText(kind ~= "" and (where .. "  ·  " .. kind) or where)
+  local line = kind ~= "" and (where .. "  ·  " .. kind) or where
+  if (e.level or 0) > 1 then line = line .. "  ·  " .. T("CAT_LEVEL", e.level) end
+  r.kind:SetText(line)
 
   local n = ns.Crafters and #ns.Crafters.who(e.itemID, e.spellID) or 0
   if n > 0 then
