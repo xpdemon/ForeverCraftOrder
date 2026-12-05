@@ -10,6 +10,14 @@
 -- one: an offer the list does not back is hidden, and the crafter is asked for a fresh
 -- list once (L), in case the recipe was learned since.
 -- The same offer may be posted again only every 10 minutes: no spam in Trade.
+--
+-- Reserving (addon whispers, buyer B, crafter C):
+--   B -> C  RV:<offer id>:<order id>   B made an order of its own, "reserving", taker C
+--   C -> B  RK:<order id>              yes: C has the job (Mes travaux), B's order is "taken"
+--   C -> B  RN:<order id>:<reason>     no (already reserved, removed...)
+-- From there it is an ordinary taken order: done (F), cancelled (X), given up (R), checked
+-- (Q). The offer is reserved by one buyer at a time, and free again when that job ends.
+-- Buyers looking at the offers ask whether they still stand: QV:<id> -> PV:<id> or NV:<id>:<reason>.
 local ADDON, ns = ...
 
 local Offers = {}
@@ -19,8 +27,12 @@ ns.MAX_OFFERS = 5
 local REPOST_GAP = 600       -- seconds between two posts of the same offer
 local RECHECK_GAP = 600      -- seconds between two fresh-list requests to the same crafter
 local SHARE_MAX = 100        -- offers sent back to one sync request
+local RESERVE_WAIT = 15      -- seconds before an unanswered reservation is given up
+local VERIFY_EVERY, VERIFY_AGAIN, VERIFY_MAX = 60, 120, 10
 
 local askedList = {}         -- [crafter] = GetTime() of our last list request
+local pendingReserve = {}    -- [order id] = token of the running timer
+local lastVerify
 
 local function own()
   ns.char.offers = ns.char.offers or {}
@@ -147,6 +159,24 @@ function Offers.republish(id)
   if o then Offers.publish(o) end
 end
 
+-- The buyer who reserved this offer of ours, while that job is still on (else nil).
+function Offers.reservedBy(o)
+  if not o.reservedBy then return nil end
+  local job = ns.Orders.seen()[ns.Orders.key(o.reservedBy, o.reservedOrder or "")]
+  if job and job.state == "accepted" then return o.reservedBy end
+  o.reservedBy, o.reservedOrder, o.reservedAt = nil, nil, nil
+  return nil
+end
+
+-- A job of ours ended: the offer it came from can be reserved again.
+function Offers.jobClosed(owner, id)
+  for _, o in pairs(own()) do
+    if o.reservedBy == owner and o.reservedOrder == id then
+      o.reservedBy, o.reservedOrder, o.reservedAt = nil, nil, nil
+    end
+  end
+end
+
 function Offers.remove(id)
   own()[id] = nil
   ns.refresh()
@@ -192,9 +222,19 @@ function Offers.onSeen(owner, p, via, postedAt, quiet)
   s.readyAt = p.readyAt or (postedAt + (p.wait or 0))
   if via == "chat" then
     ns.Orders.addPeer(owner)
+    -- posted again: it stands again, whatever we heard before (unless we hold it now)
+    if s.state and s.state ~= "pending" and not Offers.holding(owner, p.id) then s.state = nil end
     recheck(s)
   end
   if not quiet then ns.refresh() end
+end
+
+-- Whether we hold a reservation of this offer (an order of ours from it, waiting or taken).
+function Offers.holding(owner, id)
+  for _, o in pairs(ns.Orders.own()) do
+    if o.offer == id and o.taker == owner then return true end
+  end
+  return false
 end
 
 -- Whether the crafter is known to have the recipe: true, false, or nil (no list from them).
@@ -207,7 +247,8 @@ end
 function Offers.board(filter)
   local list = {}
   for _, s in pairs(seen()) do
-    if not Offers.isExpired(s) and Offers.verified(s) ~= false and (not filter or filter(s)) then
+    if (s.state == nil or s.state == "pending") and not Offers.isExpired(s) and Offers.verified(s) ~= false
+       and (not filter or filter(s)) then
       list[#list + 1] = s
     end
   end
@@ -249,7 +290,7 @@ end
 function Offers.sendTo(target)
   local list = {}
   for _, o in pairs(own()) do
-    if o.status == "open" and not Offers.isExpired(o) then list[#list + 1] = o end
+    if o.status == "open" and not Offers.isExpired(o) and not Offers.reservedBy(o) then list[#list + 1] = o end
   end
   for _, s in ipairs(Offers.board()) do
     if s.owner ~= target and #list < SHARE_MAX then list[#list + 1] = s end
@@ -274,7 +315,159 @@ ns.Comm.register("V", function(sender, f)
   if any then ns.refresh() end
 end)
 
+-- ---------------------------------------------------------------------------
+-- Reserving an offer
+
+local function reasonText(r)
+  local known = { taken = true, unknown = true, draft = true }
+  return ns.T(known[r] and ("RV_" .. r) or "RV_other")
+end
+
+-- Buyer: asks the crafter for this offer (k: key of the offer seen).
+function Offers.reserve(k)
+  local s = seen()[k]
+  if not s or s.state then return end
+  if ns.Orders.activeOwnCount() >= ns.MAX_OWN then
+    ns.say(ns.T("F_FAILED", ns.T("ERR_MAX", ns.MAX_OWN)))
+    return
+  end
+  local o = { id = ns.Orders.newId(), owner = ns.me(), itemID = s.itemID, spellID = s.spellID, link = s.link,
+    qty = 1, mats = s.mats, tip = s.price or 0, provided = s.provided, status = "reserving", taker = s.owner,
+    createdAt = ns.now(), offer = s.id }
+  ns.Orders.own()[o.id] = o
+  s.state = "pending"
+  local token = {}
+  pendingReserve[o.id] = token
+  ns.Comm.send(s.owner, "RV:" .. s.id .. ":" .. o.id)
+  C_Timer.After(RESERVE_WAIT, function()
+    if pendingReserve[o.id] ~= token then return end
+    pendingReserve[o.id] = nil
+    if o.status == "reserving" then
+      ns.Orders.own()[o.id] = nil
+      if s.state == "pending" then s.state = nil end
+      ns.say(ns.T("NO_ANSWER", ns.shortName(s.owner)))
+      ns.refresh()
+    end
+  end)
+  ns.refresh()
+end
+
+-- Crafter: a buyer reserves one of our offers.
+ns.Comm.register("RV", function(sender, f)
+  local offerId, orderId = f[2] or "", f[3] or ""
+  if not (orderId:match("^%w+$") and #orderId <= 8) then return end
+  local function no(why) ns.Comm.send(sender, "RN:" .. orderId .. ":" .. why) end
+  local o = own()[offerId]
+  if not o then return no("unknown") end
+  local by = Offers.reservedBy(o)
+  if by == sender and o.reservedOrder == orderId then return ns.Comm.send(sender, "RK:" .. orderId) end
+  if by then return no("taken") end
+  if o.status ~= "open" then return no(o.status) end
+  local now = ns.now()
+  o.reservedBy, o.reservedOrder, o.reservedAt = sender, orderId, now
+  ns.Orders.seen()[ns.Orders.key(sender, orderId)] = {
+    owner = sender, id = orderId, itemID = o.itemID, spellID = o.spellID, link = o.link, qty = 1,
+    mats = o.mats, tip = o.price, provided = o.provided, postedAt = now, via = "offer", offer = o.id,
+    state = "accepted", acceptedBy = ns.me(), acceptedAt = now, checkedAt = now,
+  }
+  ns.Comm.send(sender, "RK:" .. orderId)
+  ns.notify(ns.T("RESERVED_BY", ns.shortName(sender), o.link or "?"), true)
+  ns.refresh()
+end)
+
+-- Buyer: the crafter says yes. An answer to a reservation we cancelled meanwhile ends it.
+ns.Comm.register("RK", function(sender, f)
+  local id = f[2] or ""
+  local o = ns.Orders.own()[id]
+  if not (o and o.offer and o.taker == sender) then
+    ns.Comm.send(sender, "X:" .. id)
+    return
+  end
+  pendingReserve[id] = nil
+  if o.status ~= "reserving" then return end
+  o.status, o.takenAt = "taken", ns.now()
+  local s = seen()[key(sender, o.offer)]
+  if s then s.state = "mine" end
+  ns.notify(ns.T("RESERVE_OK", ns.shortName(sender), o.link or "?"), true)
+  ns.refresh()
+end)
+
+-- Buyer: the crafter says no.
+ns.Comm.register("RN", function(sender, f)
+  local id = f[2] or ""
+  local o = ns.Orders.own()[id]
+  if not (o and o.offer and o.taker == sender and o.status == "reserving") then return end
+  pendingReserve[id] = nil
+  ns.Orders.own()[id] = nil
+  local s = seen()[key(sender, o.offer)]
+  if s then s.state = "refused" end
+  ns.say(ns.T("OFFER_UNAVAILABLE", ns.shortName(sender), reasonText(f[3])))
+  ns.refresh()
+end)
+
+-- Does it still stand? (asked by buyers who see it)
+ns.Comm.register("QV", function(sender, f)
+  local id = f[2] or ""
+  local o = own()[id]
+  local why
+  if not o then why = "unknown"
+  elseif Offers.reservedBy(o) then why = "taken"
+  elseif o.status ~= "open" then why = o.status end
+  ns.Comm.send(sender, why and ("NV:" .. id .. ":" .. why) or ("PV:" .. id))
+end)
+
+ns.Comm.register("PV", function(sender, f)
+  local s = seen()[key(sender, f[2] or "")]
+  if s then s.checkedAt = ns.now() end
+end)
+
+ns.Comm.register("NV", function(sender, f)
+  local s = seen()[key(sender, f[2] or "")]
+  if s and s.state == nil then
+    s.state = "refused"
+    ns.refresh()
+  end
+end)
+
+-- While the offers are on screen: ask the crafters whether theirs still stand.
+function Offers.verifyBoard()
+  if lastVerify and GetTime() - lastVerify < VERIFY_EVERY then return end
+  lastVerify = GetTime()
+  local now, n = ns.now(), 0
+  for _, s in ipairs(Offers.board()) do
+    if n >= VERIFY_MAX then break end
+    if s.state == nil and not (s.checkedAt and now - s.checkedAt < VERIFY_AGAIN) then
+      n = n + 1
+      s.checkedAt = now
+      ns.Comm.send(s.owner, "QV:" .. s.id)
+    end
+  end
+end
+
+-- A crafter we whispered is offline: their offers leave the list, a reservation waiting
+-- for them is given up.
+ns.Comm.onOffline(function(name)
+  for _, s in pairs(seen()) do
+    if s.owner == name and (s.state == nil or s.state == "pending") then s.state = "offline" end
+  end
+  for id, o in pairs(ns.Orders.own()) do
+    if o.offer and o.status == "reserving" and o.taker == name then
+      pendingReserve[id] = nil
+      ns.Orders.own()[id] = nil
+      ns.say(ns.T("OFFLINE_OFFER", ns.shortName(name)))
+    end
+  end
+  ns.refresh()
+end)
+
 ns.onReady(function()
+  -- a /reload ended the waits
+  for id, o in pairs(ns.Orders.own()) do
+    if o.status == "reserving" then ns.Orders.own()[id] = nil end
+  end
+  for _, s in pairs(seen()) do
+    if s.state == "pending" then s.state = nil end
+  end
   Offers.cleanup()
   C_Timer.NewTicker(60, Offers.cleanup)
 end)

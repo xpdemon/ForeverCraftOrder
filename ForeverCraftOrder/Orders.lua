@@ -53,6 +53,12 @@ Orders.key = key
 
 local function own() return ns.char.orders end
 local function seen() return ns.db.seen end
+Orders.own, Orders.seen = own, seen   -- for the reservations of offers (Offers.lua)
+
+-- A job of ours ended (done, cancelled, given up): the offer it came from is free again.
+local function jobClosed(owner, id)
+  if ns.Offers then ns.Offers.jobClosed(owner, id) end
+end
 
 function Orders.expireSeconds() return (ns.db.settings.expireMinutes or 60) * 60 end
 
@@ -230,6 +236,7 @@ function Orders.release(k)
   if not s then return end
   if s.state == "accepted" then ns.Comm.send(s.owner, "R:" .. s.id) end
   seen()[k] = nil
+  jobClosed(s.owner, s.id)
   ns.refresh()
 end
 
@@ -251,8 +258,14 @@ end)
 ns.Comm.register("R", function(sender, f)
   local o = own()[f[2] or ""]
   if not o or o.status ~= "taken" or o.taker ~= sender then return end
-  o.status, o.taker, o.takenAt = "open", nil, nil
-  ns.notify(ns.T("RELEASED", ns.shortName(sender), o.link or "?"))
+  if o.offer then
+    -- a reservation of their offer: nothing to post again, it is over
+    own()[o.id] = nil
+    ns.notify(ns.T("RESERVE_RELEASED", ns.shortName(sender), o.link or "?"))
+  else
+    o.status, o.taker, o.takenAt = "open", nil, nil
+    ns.notify(ns.T("RELEASED", ns.shortName(sender), o.link or "?"))
+  end
   ns.refresh()
 end)
 
@@ -280,6 +293,7 @@ ns.Comm.register("N", function(sender, f)
   if s.state == "accepted" then
     -- a job of ours the owner no longer gives us (cancelled while we were away)
     seen()[k] = nil
+    jobClosed(sender, s.id)
     ns.notify(ns.T("NOT_YOURS", s.link or "?", ns.shortName(sender), why))
   else
     if s.state == "pending" then
@@ -326,7 +340,10 @@ local function closedByOwner(sender, f, textKey)
   local s = seen()[k]
   if not s then return end
   seen()[k] = nil
-  if s.state == "accepted" then ns.notify(ns.T(textKey, ns.shortName(sender), s.link or "?")) end
+  if s.state == "accepted" then
+    jobClosed(sender, s.id)
+    ns.notify(ns.T(textKey, ns.shortName(sender), s.link or "?"))
+  end
   ns.refresh()
 end
 

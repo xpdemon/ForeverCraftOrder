@@ -50,8 +50,9 @@ local function itemText(id, link, spellID)
   return "|cff888888" .. T("ITEM_LOADING", tostring(id)) .. "|r"
 end
 
+-- an order from an offer has a price, not a tip
 local function detailText(o)
-  return T("DETAIL", o.qty or 1, ns.matsText(o.mats, o), ns.goldText(o.tip))
+  return T(o.offer and "DETAIL_OFFER" or "DETAIL", o.qty or 1, ns.matsText(o.mats, o), ns.goldText(o.tip))
 end
 
 local function reagentName(id)
@@ -204,6 +205,8 @@ local function offersData()
       detail = offerDetail(s),
       meta = ns.shortName(s.owner) .. " · " .. ns.ageText(s.postedAt) .. (s.via == "sync" and (" · " .. T("RELAYED")) or "") .. checked,
       actions = {
+        { label = s.state == "pending" and T("WAITING") or T("RESERVE"), disabled = s.state == "pending",
+          fn = function() ns.Offers.reserve(ns.Offers.key(s.owner, s.id)) end },
         { label = T("WHISPER"), fn = function() whisper(s.owner) end },
       },
     }
@@ -215,7 +218,11 @@ local function ownOffersData(out)
   for _, o in ipairs(ns.Offers.ownList()) do
     local id = o.id
     local meta, first
-    if o.status == "draft" then
+    local by = ns.Offers.reservedBy(o)
+    if by then
+      meta = T("ST_OFFER_RESERVED", ns.shortName(by), ns.ageText(o.reservedAt))
+      first = { label = T("WHISPER"), fn = function() whisper(by) end }
+    elseif o.status == "draft" then
       meta = T("ST_OFFER_DRAFT")
       first = { label = T("PUBLISH"), fn = function() ns.Offers.republish(id) end }
     else
@@ -240,6 +247,11 @@ local function mineData()
       meta = T("ST_DRAFT")
       actions = {
         { label = T("PUBLISH"), fn = function() ns.Orders.republish(id) end },
+        { label = T("CANCEL"), fn = function() ns.Orders.cancel(id) end },
+      }
+    elseif o.status == "reserving" then
+      meta = T("ST_RESERVING", ns.shortName(o.taker))
+      actions = {
         { label = T("CANCEL"), fn = function() ns.Orders.cancel(id) end },
       }
     elseif o.status == "taken" then
@@ -270,7 +282,7 @@ local function jobsData()
       itemID = s.itemID, spellID = s.spellID, order = s,
       name = itemText(s.itemID, s.link, s.spellID),
       detail = detailText(s),
-      meta = T("JOB_META", ns.shortName(s.owner), ns.ageText(s.acceptedAt)),
+      meta = T(s.offer and "JOB_META_OFFER" or "JOB_META", ns.shortName(s.owner), ns.ageText(s.acceptedAt)),
       actions = {
         { label = T("WHISPER"), fn = function() whisper(s.owner) end },
         { label = T("INVITE"), fn = function() invite(s.owner) end },
@@ -637,6 +649,7 @@ end
 function UI.refresh()
   if not (frame and frame:IsShown() and ns.char) then return end
   if current ~= "mine" then ns.Orders.verifyBoard() end -- answers come back through ns.refresh
+  if current == "offers" then ns.Offers.verifyBoard() end
 
   title:SetText(T("TITLE"))
   optionsButton:SetText(T("OPTIONS"))

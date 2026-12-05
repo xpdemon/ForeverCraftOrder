@@ -1282,6 +1282,97 @@ do
   for _, c in ipairs({ alchi, buyer, late }) do c.online = false end
 end
 
+section("Réserver une offre")
+do
+  local alchi = newClient("Alchimiste", { ui = true, profession = "Alchimie", classicRecipes = {
+    { name = "Transmutation : Arcanite", kind = "optimal", item = 12360 } } })
+  fire(alchi, "TRADE_SKILL_SHOW"); advance(1)
+  local buyer = newClient("Reserveur", { ui = true })
+  local buyer2 = newClient("Retardataire", { ui = true })
+  local buyer3 = newClient("Curieux", { ui = true })
+  local A = alchi.ns.Offers
+  local o = A.create(12360, itemLink(12360), 5, 1)
+  advance(0.1); pressEnter(alchi)
+  local k = A.key(alchi.full, o.id)
+  local function orderOf(c)
+    for _, x in pairs(c.ns.Orders.own()) do if x.offer == o.id then return x end end
+  end
+
+  buyer.ns.Offers.reserve(k)
+  check(orderOf(buyer) and orderOf(buyer).status == "reserving", "l'acheteur réserve : sa commande attend la réponse")
+  advance(1)
+  local mine = orderOf(buyer)
+  check(mine and mine.status == "taken" and mine.taker == alchi.full and mine.qty == 1 and mine.tip == 5,
+    "l'artisan confirme : la réservation devient une commande prise")
+  check(lastLog(buyer):find("confirme ta réservation", 1, true), "l'acheteur est prévenu")
+  local job = alchi.ns.Orders.jobs()[1]
+  check(job and job.owner == buyer.full and job.offer == o.id and A.reservedBy(o) == buyer.full,
+    "l'artisan l'a dans ses travaux, l'offre est réservée")
+  check(#buyer.ns.Offers.board() == 0, "l'offre réservée quitte la liste de l'acheteur")
+
+  -- a second buyer is too late
+  buyer2.ns.Offers.reserve(k)
+  advance(1)
+  check(not orderOf(buyer2) and lastLog(buyer2):find("déjà réservée", 1, true) and #buyer2.ns.Offers.board() == 0,
+    "un second acheteur : « déjà réservée », l'offre disparaît de sa liste")
+  -- a buyer who only looks: the check while the Offers tab is open hides it
+  check(#buyer3.ns.Offers.board() == 1, "un troisième la voit encore")
+  buyer3.ns.Offers.verifyBoard()
+  advance(1)
+  check(#buyer3.ns.Offers.board() == 0, "la vérification de l'onglet Offres la retire")
+
+  -- the windows, with these rows in them
+  local ok1, e1 = pcall(buyer.ns.UI.show, "mine")
+  local ok2, e2 = pcall(alchi.ns.UI.show, "jobs")
+  local ok3, e3 = pcall(alchi.ns.UI.show, "mine")
+  check(ok1 and ok2 and ok3, "fenêtres avec la réservation" .. (ok1 and "" or (" : " .. tostring(e1)))
+    .. (ok2 and "" or (" : " .. tostring(e2))) .. (ok3 and "" or (" : " .. tostring(e3))))
+
+  -- done: the crafter's job goes, the offer can be reserved again
+  buyer.ns.Orders.complete(mine.id)
+  advance(1)
+  local told = false
+  for i = math.max(1, #alchi.log - 3), #alchi.log do told = told or alchi.log[i]:find("terminée", 1, true) ~= nil end
+  check(#alchi.ns.Orders.jobs() == 0 and A.reservedBy(o) == nil and told,
+    "terminée : le travail disparaît, l'offre est libre")
+
+  -- posted again, reserved by the second buyer, given up by the crafter
+  advance(660)
+  A.republish(o.id); advance(0.1); pressEnter(alchi)
+  buyer2.ns.Offers.reserve(k)
+  advance(1)
+  local o2 = orderOf(buyer2)
+  check(o2 and o2.status == "taken", "republiée : le second acheteur la réserve")
+  alchi.ns.Orders.release(alchi.ns.Orders.key(buyer2.full, o2.id))
+  advance(1)
+  check(not orderOf(buyer2) and lastLog(buyer2):find("a annulé ta réservation", 1, true) and A.reservedBy(o) == nil,
+    "l'artisan abandonne : la réservation s'arrête (pas de commande à republier)")
+
+  -- the buyer cancels while waiting: the crafter's answer ends the job at once
+  buyer.ns.Offers.onSeen(alchi.full, { id = o.id, itemID = 12360, price = 5, mats = 1 }, "chat")
+  buyer.ns.Offers.reserve(k)
+  buyer.ns.Orders.cancel(orderOf(buyer).id)
+  advance(2)
+  check(not orderOf(buyer) and #alchi.ns.Orders.jobs() == 0 and A.reservedBy(o) == nil,
+    "annulée pendant l'attente : rien ne reste chez l'artisan")
+
+  -- crafter offline, and a crafter whose addon does not answer
+  local buyer4 = newClient("Patient", { ui = true })
+  buyer4.ns.Offers.onSeen(alchi.full, { id = o.id, itemID = 12360, price = 5, mats = 1 }, "chat")
+  alchi.online = false
+  buyer4.ns.Offers.reserve(k)
+  advance(1)
+  check(not orderOf(buyer4) and lastLog(buyer4):find("pas connecté", 1, true), "artisan hors ligne : réservation annulée")
+  local mute = newClient("Muet", { addon = false })
+  buyer4.ns.Offers.onSeen(mute.full, { id = "zz99", itemID = 12360, price = 5, mats = 1 }, "chat")
+  buyer4.ns.Offers.reserve(buyer4.ns.Offers.key(mute.full, "zz99"))
+  advance(16)
+  local left = 0
+  for _, x in pairs(buyer4.ns.Orders.own()) do if x.offer == "zz99" then left = left + 1 end end
+  check(left == 0 and lastLog(buyer4):find("Pas de réponse", 1, true), "pas de réponse en 15 s : réservation abandonnée")
+  for _, c in ipairs({ buyer, buyer2, buyer3, buyer4, mute }) do c.online = false end
+end
+
 section("Toutes les clés existent dans les deux langues")
 do
   local L = alice.ns._LOCALES

@@ -58,8 +58,15 @@ publie comme une commande (Entrée dans le chat), avec son propre code `<FCO+...
   l'acheteur voit « dispo maintenant » ou « dispo dans 14 h ».
 - Une même offre ne peut être republiée que toutes les 10 minutes (pas de spam dans le canal), et
   5 offres au maximum par personnage.
-- L'onglet « Offres » liste celles des autres, avec un filtre « dispo maintenant » et un bouton
-  Chuchoter. Si l'addon a la liste de recettes de l'artisan, l'offre est marquée « recette vérifiée » ;
+- L'onglet « Offres » liste celles des autres, avec un filtre « dispo maintenant » et les boutons
+  **Réserver** et Chuchoter.
+- **Réserver** envoie la demande à l'artisan en message d'addon privé (rien dans le chat). S'il est
+  connecté et que l'offre est libre, son addon confirme tout seul : l'offre devient une commande prise
+  par lui, dans « Mes annonces » côté acheteur et « Mes travaux » côté artisan, avec le circuit habituel
+  (Terminée, Annuler, Abandonner). Une offre n'est réservée que par un acheteur à la fois : les autres
+  reçoivent « déjà réservée », et elle redevient libre quand le travail se termine. Sans réponse en
+  15 s (hors ligne, pas l'addon), la réservation est abandonnée. Tant que l'onglet est ouvert, l'addon
+  vérifie auprès des artisans que leurs offres tiennent toujours (retirées ou réservées : masquées). Si l'addon a la liste de recettes de l'artisan, l'offre est marquée « recette vérifiée » ;
   si cette liste ne contient pas la recette, l'offre est masquée et une liste à jour est demandée à
   l'artisan (il vient peut-être de l'apprendre).
 - Les offres passent aussi par la synchro. Les versions jusqu'à 0.6 les ignorent.
