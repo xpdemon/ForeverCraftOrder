@@ -146,7 +146,8 @@ local function newClient(name, opts)
     if i == 1 then return "Personnalisé", true, false, nil, #c.channels end
     local ch = c.channels[i - 1]
     if not ch then return nil end
-    return ch.name, false, false, ch.id, #membersOf(ch.name)
+    -- as in the game: the member count is only known once the line was selected
+    return ch.name, false, false, ch.id, c.selectedLine == i and #membersOf(ch.name) or nil
   end
   env.SetSelectedDisplayChannel = function(i) c.selectedLine = i; c.selects = (c.selects or 0) + 1 end
   env.C_ChatInfo_roster = function(i, r)
