@@ -130,6 +130,30 @@ local function newClient(name, opts)
       if ch.name:lower() == chName:lower() then table.remove(c.channels, i); return end
     end
   end
+  -- the game's channel list (Channels window): a header line, then our channels; the line is
+  -- not the channel's number, and its members are only there once the line was selected
+  local function membersOf(chName)
+    local list = {}
+    for _, other in pairs(W.clients) do
+      if other.online and other.env.GetChannelName(chName) ~= 0 then list[#list + 1] = other end
+    end
+    table.sort(list, function(a, b) return a.full < b.full end)
+    return list
+  end
+  env.GetNumDisplayChannels = function() return #c.channels + 1 end
+  env.GetChannelDisplayInfo = function(i)
+    if i == 1 then return "Personnalisé", true, false, nil, #c.channels end
+    local ch = c.channels[i - 1]
+    if not ch then return nil end
+    return ch.name, false, false, ch.id, #membersOf(ch.name)
+  end
+  env.SetSelectedDisplayChannel = function(i) c.selectedLine = i; c.selects = (c.selects or 0) + 1 end
+  env.C_ChatInfo_roster = function(i, r)
+    local ch = c.channels[i - 1]
+    if c.selectedLine ~= i or not ch then return nil end
+    local m = membersOf(ch.name)[r]
+    if m then return m.full, false, false, "Player-" .. m.full end
+  end
   env.StaticPopup_Hide = function() end
   env.DEFAULT_CHAT_FRAME = {}
   env.ChatFrame_OpenChat = function(text) c.box = text end
@@ -157,6 +181,7 @@ local function newClient(name, opts)
   }
   env.C_ChatInfo = {
     GetChannelInfoFromIdentifier = function(n) return env.C_ChatInfo_info(n) end,
+    GetChannelRosterInfo = function(i, r) return env.C_ChatInfo_roster(i, r) end,
     RegisterAddonMessagePrefix = function(p) c.prefix = p end,
     SendAddonMessage = function(prefix, msg, kind, target)
       assert(kind == "WHISPER", "only whispers are allowed, got " .. tostring(kind))
@@ -195,7 +220,12 @@ local function newClient(name, opts)
     function f:SetScript(k, fn) self.scripts[k] = fn end
     function f:IsShown() return true end
     function f:GetText() return rawget(self, "text") or "" end
-    function f:SetText(t) assert(t == nil or type(t) == "string" or type(t) == "number", "SetText: " .. type(t)); self.text = t end
+    function f:SetText(t)
+      assert(t == nil or type(t) == "string" or type(t) == "number", "SetText: " .. type(t))
+      self.text = t
+      self.cursor = t and #tostring(t) or 0 -- as in the game: the cursor ends after the text
+    end
+    function f:SetCursorPosition(p) self.cursor = p end
     function f:GetChecked() return false end
     function f:HasFocus() return false end
     function f:SetShown(v) self.shown = v and true or false end
@@ -451,6 +481,57 @@ do
   check((bob.sent or 0) == before, "Bob ne répond pas deux fois de suite au même joueur (anti-flood)")
   alice.ns.Orders.cancel(o.id)
   advance(0.5)
+end
+
+section("Synchronisation : un nouveau venu trouve les autres dans le canal de l'addon")
+do
+  -- in the channel: a veteran with an order, a player without the addon, a quiet addon user
+  local vet = newClient("Veteran", { noTrade = true, db = { chars = { ["Veteran-Realm"] = { orders = {
+    vv11 = { id = "vv11", owner = "Veteran-Realm", itemID = 2841, link = itemLink(2841), qty = 2, mats = 0, tip = 4,
+      status = "open", createdAt = W.server, postedAt = W.server } } } } } })
+  local mute = newClient("Muet", { noTrade = true, addon = false })
+  local quiet = newClient("Discret", { noTrade = true })
+  local newb = newClient("Nouveau", { noTrade = true })
+  for _, c in ipairs({ vet, mute, quiet, newb }) do c.ns.Channel.join() end
+  advance(1)
+  check(newb.ns.Channel.id() ~= nil and next(newb.ns.db.peers) == nil, "le nouveau est dans le canal et ne connaît personne")
+  local got
+  newb.ns.Channel.members(function(names) got = names end)
+  advance(3)
+  local seenMute, seenSelf = false, false
+  for _, n in ipairs(got or {}) do
+    if n == mute.full then seenMute = true end
+    if n == newb.full then seenSelf = true end
+  end
+  check(got and #got == 3 and seenMute and not seenSelf, "membres du canal : les 3 autres, pas soi-même")
+  check((newb.selects or 0) == 1, "la ligne du canal est sélectionnée pour que le jeu remplisse ses membres")
+
+  newb.ns.Orders.requestSync(true)
+  advance(15)
+  local s = newb.ns.db.seen[vet.full .. "#vv11"]
+  check(s and s.via == "sync" and s.qty == 2 and s.tip == 4, "synchro : la commande du vétéran arrive via le canal")
+  check(newb.ns.db.peers[vet.full] and newb.ns.db.peers[quiet.full], "le vétéran et l'utilisateur discret deviennent des contacts")
+  check(not newb.ns.db.peers[mute.full], "le joueur sans l'addon n'en devient pas un")
+  check(vet.ns.db.peers[newb.full] ~= nil, "le vétéran connaît maintenant le nouveau")
+  check(table.concat(newb.log, " "):find("dont 3 trouvé(s) dans le canal", 1, true) ~= nil, "message : joueurs trouvés dans le canal")
+
+  -- the channel holds only players without the addon: their silence frees the places
+  local alone = newClient("Seul", { noTrade = true })
+  local mutes = {}
+  for i = 1, 10 do
+    mutes[i] = newClient("Sourd" .. i, { noTrade = true, addon = false })
+    mutes[i].channels[#mutes[i].channels + 1] = { id = 5, name = "ForeverCraftOrdersX" }
+  end
+  alone.ns.db.settings.channelName = "ForeverCraftOrdersX"
+  alone.ns.Channel.join()
+  advance(60) -- the login sync is over
+  local before = alone.sent or 0
+  alone.ns.Orders.requestSync(true)
+  advance(40)
+  check((alone.sent or 0) - before == 10, "10 membres sans l'addon : tous demandés, les silencieux laissent la place (" .. ((alone.sent or 0) - before) .. ")")
+  check(next(alone.ns.db.peers) == nil, "aucun d'eux ne devient un contact")
+  for _, c in ipairs(mutes) do c.online = false end
+  for _, c in ipairs({ vet, mute, quiet, newb, alone }) do c.online = false end
 end
 
 section("Synchronisation : joueurs absents et nouveaux contacts")
@@ -840,6 +921,22 @@ do
   for _, s in pairs(solo.ns.db.seen) do if s.owner == "Testeur Fictif" then left = left + 1 end end
   check(left == 0 and not solo.ns.db.peers["Testeur Fictif"], "/fco test stop retire tout")
   solo.online = false
+
+  -- a test left running at the logout (saved by 0.7.0): the dummy was a known peer
+  local back = newClient("Retour", { db = {
+    chars = { ["Retour-Realm"] = { orders = { cd34 = { id = "cd34", owner = "Retour-Realm", itemID = 2841, link = itemLink(2841),
+      qty = 1, mats = 0, tip = 0, status = "taken", taker = "Testeur Fictif", createdAt = W.server, postedAt = W.server } } } },
+    seen = { ["Testeur Fictif#test1"] = { id = "test1", owner = "Testeur Fictif", itemID = 7966, qty = 1, mats = 0, tip = 0,
+      postedAt = W.server, via = "test" } },
+    peers = { ["Testeur Fictif"] = W.server },
+  } })
+  check(not back.ns.db.peers["Testeur Fictif"], "test resté ouvert : le joueur fictif n'est plus un contact")
+  check(back.ns.db.seen["Testeur Fictif#test1"] == nil, "test resté ouvert : ses commandes disparaissent")
+  local cd = back.ns.char.orders.cd34
+  check(cd and cd.status == "open" and cd.taker == nil, "test resté ouvert : ma commande qu'il avait prise redevient ouverte")
+  back.env.SlashCmdList.FOREVERCRAFTORDER("sync")
+  check(table.concat(back.log, " "):find("Aucun autre utilisateur", 1, true) ~= nil, "synchro : aucun autre utilisateur (pas « 1 joueur »)")
+  back.online = false
 end
 
 section("Métiers : fenêtre classique de Forever")
@@ -1160,6 +1257,11 @@ do
   end
   ok, err = pcall(ui.ns.Options.refresh)
   check(ok, "options en anglais" .. (ok and "" or (" : " .. tostring(err))))
+  local tplBox
+  for _, f in ipairs(ui.frames) do
+    if rawget(f, "text") == ui.ns.T("LINE_TPL") and rawget(f, "cursor") ~= nil and f.scripts.OnEnterPressed then tplBox = f end
+  end
+  check(tplBox ~= nil and tplBox.cursor == 0, "options : le message de publication se lit depuis son début (curseur au début)")
 end
 
 section("Thème bleu nuit")

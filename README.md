@@ -162,11 +162,13 @@ Il faut **deux personnages sur deux comptes** (ou un ami), les deux avec l'addon
   Le courrier en contre-remboursement limite le risque.
 - Seuls les joueurs **connectés et dans le même canal** voient une publication en direct ; la synchro
   et la republication compensent en partie. À la connexion, l'addon demande les commandes en cours à
-  8 utilisateurs de l'addon connectés (il passe au suivant si l'un est absent). Chacun renvoie
-  **toutes** les commandes qu'il connaît, une dizaine par message dans un format compact, et lui
-  présente quelques autres utilisateurs. Seules les commandes qu'au moins un utilisateur connecté a
-  vues passer sont récupérables : le jeu ne donne pas accès aux messages arrivés avant la connexion,
-  et un tout nouveau joueur doit d'abord croiser une commande ou un utilisateur de l'addon.
+  8 utilisateurs de l'addon connectés (il passe au suivant si l'un est absent ou ne répond pas). Chacun
+  renvoie **toutes** les commandes qu'il connaît, une dizaine par message dans un format compact, et lui
+  présente quelques autres utilisateurs. S'il en connaît moins de 8, l'addon complète avec les membres
+  du canal de l'addon (lus dans la liste des canaux du jeu) : un tout nouveau joueur trouve ainsi les
+  autres utilisateurs dès qu'il est dans le canal. Un membre sans l'addon ne voit rien (message d'addon
+  invisible). Seules les commandes qu'au moins un utilisateur connecté a vues passer sont récupérables :
+  le jeu ne donne pas accès aux messages arrivés avant la connexion.
 - Canal de l'addon : le premier joueur qui le crée en est le propriétaire et pourrait y mettre un mot de
   passe ou bannir des joueurs (l'addon le détecte ; il faut alors changer de nom). D'après les notes de
   l'addon LayerSwap, le jeu a déjà bloqué des comptes sur un canal personnalisé où passaient des messages

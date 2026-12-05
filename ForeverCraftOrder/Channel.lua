@@ -94,6 +94,57 @@ function Channel.whenJoined(cb, timeout)
 end
 
 -- ---------------------------------------------------------------------------
+-- Who else is in our channel: other addon users, for the sync of a newcomer who knows nobody.
+-- The game's channel list (the Channels window) holds each channel's members. Its index is
+-- the line in that list, not the channel's number; the members of a line may only be filled
+-- once it is selected there.
+
+local MEMBERS_READ = 200
+
+local function rosterGetter()
+  local get = (C_ChatInfo and C_ChatInfo.GetChannelRosterInfo) or GetChannelRosterInfo
+  return type(get) == "function" and get or nil
+end
+
+-- Our channel's line in the game's channel list and its member count, or nil.
+local function displayLine()
+  if type(GetNumDisplayChannels) ~= "function" or type(GetChannelDisplayInfo) ~= "function" then return nil end
+  local ok, n = pcall(GetNumDisplayChannels)
+  n = ok and tonumber(ns.str(n) or n) or 0
+  for i = 1, n do
+    local ok2, name, header, _, _, count = pcall(GetChannelDisplayInfo, i)
+    if ok2 and not header and isOurs(name) then return i, tonumber(ns.str(count) or count) or 0 end
+  end
+  return nil
+end
+
+local function readMembers(line, count, get)
+  local out, me, mine = {}, ns.me(), UnitGUID and ns.str(UnitGUID("player"))
+  for r = 1, math.min(count, MEMBERS_READ) do
+    local ok, name, _, _, guid = pcall(get, line, r)
+    name, guid = ok and ns.normName(name), ok and ns.str(guid)
+    if name and name ~= me and not (guid and mine and guid == mine) then out[#out + 1] = name end
+  end
+  return out
+end
+
+-- cb(names): the other players in our channel (an empty list if we are not in it, or if
+-- the game does not tell).
+function Channel.members(cb)
+  local get = rosterGetter()
+  local line, count = displayLine()
+  if not (get and line and Channel.id()) or count < 1 then cb({}); return end
+  local first = select(2, pcall(get, line, 1))
+  if ns.str(first) then cb(readMembers(line, count, get)); return end
+  -- not filled yet: selecting the line asks the server for it
+  if type(SetSelectedDisplayChannel) == "function" then pcall(SetSelectedDisplayChannel, line) end
+  C_Timer.After(2, function()
+    local again, n = displayLine()
+    if again then cb(readMembers(again, n, get)) else cb({}) end
+  end)
+end
+
+-- ---------------------------------------------------------------------------
 -- What the server says about our channel
 
 -- arguments: text (the notice kind), player, language, "N. Name", player2, flags, zone channel ID, index, base name

@@ -32,6 +32,7 @@ local SYNC_PEERS = 8          -- peers asked at login
 local SYNC_SHARE = 15         -- orders sent back to a sync request of a version up to 0.5
 local SYNC_REPLY_GAP = 120    -- seconds between two answers to the same peer
 local SYNC_WINDOW = 30        -- seconds during which an offline peer is replaced by the next one
+local SYNC_SILENT = 10        -- seconds without a word from an asked player: the next one is asked
 local GOSSIP_PEERS = 4        -- other addon users named in a sync answer
 local PEER_KEEP = 7 * 86400
 local ACCEPTED_KEEP = 2 * 86400
@@ -41,7 +42,8 @@ local VERIFY_MAX = 10         -- questions per pass
 
 local pendingAccept = {}      -- [key] = token of the running timer
 local lastSyncReply = {}
-local syncRun                 -- the running sync: { asked = { [name] = "waiting"|"offline" }, live, ends }
+local syncRun                 -- the running sync: { asked = { [name] = "waiting"|"answered"|"offline"|"silent" },
+                              --   live, ends, extra = channel members to try after the known peers }
 local lastCraftableNotice = 0
 local lastVerify
 
@@ -66,8 +68,14 @@ function Orders.isExpired(o)
   return o.postedAt ~= nil and ns.now() - o.postedAt > Orders.expireSeconds()
 end
 
+-- The test mode's dummy player (see Test below): never a real addon user.
+local DUMMY = "Testeur Fictif"
+
+-- Someone running the addon spoke to us (or posted): a peer, and an answer to our sync.
 function Orders.addPeer(name)
-  if name and name ~= ns.me() then ns.db.peers[name] = ns.now() end
+  if not name or name == ns.me() or name == DUMMY then return end
+  ns.db.peers[name] = ns.now()
+  if syncRun and syncRun.asked[name] == "waiting" then syncRun.asked[name] = "answered" end
 end
 
 -- ---------------------------------------------------------------------------
@@ -466,8 +474,9 @@ end
 ns.Comm.register("S", function(sender, f)
   if lastSyncReply[sender] and GetTime() - lastSyncReply[sender] < SYNC_REPLY_GAP then return end
   lastSyncReply[sender] = GetTime()
-  local gossip = Orders.gossip(sender)
-  if gossip then ns.Comm.send(sender, gossip) end -- first: the asker may ask them while we send
+  -- first: the asker may ask them while we send. Sent even empty: the asker then knows we
+  -- run the addon (a newcomer who found us in the channel and to whom we have nothing to send)
+  ns.Comm.send(sender, Orders.gossip(sender) or "U")
   local format = tonumber(f[2] or "") or 0
   if format >= 2 then
     for _, msg in ipairs(Orders.batches(Orders.shareable(sender, SYNC_ALL), ns.now())) do
@@ -521,23 +530,37 @@ ns.Comm.register("U", function(sender, f)
   Orders.askMore()
 end)
 
--- Asks the most recent peers not asked yet, until SYNC_PEERS of them may be answering.
+-- Asks the most recent peers not asked yet, then the channel's members, until SYNC_PEERS of
+-- them may be answering. Someone silent for SYNC_SILENT seconds (no addon, nothing to say)
+-- leaves the place to the next one. Returns how many were asked, and how many of the channel.
 function Orders.askMore()
   local run = syncRun
-  if not run or GetTime() > run.ends then return 0 end
+  if not run or GetTime() > run.ends then return 0, 0 end
   local list = {}
   for name, t in pairs(ns.db.peers) do
     if name ~= ns.me() and not run.asked[name] then list[#list + 1] = { name = name, t = t } end
   end
   table.sort(list, function(a, b) return a.t > b.t end)
-  local n = 0
+  for _, name in ipairs(run.extra or {}) do
+    if not run.asked[name] and not ns.db.peers[name] then list[#list + 1] = { name = name, member = true } end
+  end
+  local n, fromChannel = 0, 0
   for i = 1, #list do
     if run.live >= SYNC_PEERS then break end
-    run.asked[list[i].name] = "waiting"
+    local name = list[i].name
+    run.asked[name] = "waiting"
     run.live, n = run.live + 1, n + 1
-    ns.Comm.send(list[i].name, "S:" .. SYNC_FORMAT)
+    if list[i].member then fromChannel = fromChannel + 1 end
+    ns.Comm.send(name, "S:" .. SYNC_FORMAT)
+    C_Timer.After(SYNC_SILENT, function()
+      if syncRun == run and run.asked[name] == "waiting" then
+        run.asked[name] = "silent"
+        run.live = run.live - 1
+        Orders.askMore()
+      end
+    end)
   end
-  return n
+  return n, fromChannel
 end
 
 ns.Comm.onOffline(function(name)
@@ -579,12 +602,34 @@ ns.Comm.register("B", function(sender, f)
   if any then ns.refresh() end
 end)
 
+-- Asks the known peers; if there is room left, the other players in the addon channel too
+-- (a newcomer knows nobody yet: the channel is where the addon users are).
 function Orders.requestSync(manual)
-  syncRun = { asked = {}, gossip = {}, live = 0, ends = GetTime() + SYNC_WINDOW }
-  local n = Orders.askMore()
-  if manual then
-    ns.say(n > 0 and ns.T("SYNC_ASKED", n) or ns.T("SYNC_NONE"))
+  local run = { asked = {}, gossip = {}, live = 0, ends = GetTime() + SYNC_WINDOW }
+  syncRun = run
+  local known = Orders.askMore()
+  local function report(fromChannel)
+    if not manual then return end
+    local n = known + fromChannel
+    if n == 0 then ns.say(ns.T("SYNC_NONE", ns.Channel.name()))
+    elseif fromChannel > 0 then ns.say(ns.T("SYNC_ASKED_CH", n, fromChannel, ns.Channel.name()))
+    else ns.say(ns.T("SYNC_ASKED", n)) end
   end
+  if run.live >= SYNC_PEERS then report(0); return end
+  ns.Channel.members(function(names)
+    if syncRun ~= run then return end
+    local fresh = {}
+    for _, name in ipairs(names) do
+      if validName(name) and name ~= DUMMY and not run.asked[name] then fresh[#fresh + 1] = name end
+    end
+    for i = #fresh, 2, -1 do -- not always the same first ones
+      local j = math.random(1, i)
+      fresh[i], fresh[j] = fresh[j], fresh[i]
+    end
+    run.extra = fresh
+    local _, fromChannel = Orders.askMore()
+    report(fromChannel)
+  end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -604,12 +649,14 @@ function Orders.cleanup()
   for name, t in pairs(ns.db.peers) do
     if now - t > PEER_KEEP then ns.db.peers[name] = nil end
   end
+  ns.db.peers[DUMMY] = nil -- left by versions up to 0.7.0
 end
 
 ns.onReady(function()
   for _, s in pairs(seen()) do
     if s.state == "pending" then s.state = nil end   -- a /reload ended the wait
   end
+  ns.Test.clear() -- a test still running at the /reload or the logout
   Orders.cleanup()
   C_Timer.After(20, function() Orders.requestSync(false) end)
   C_Timer.NewTicker(60, function()
@@ -626,7 +673,7 @@ end)
 -- and its answers come back through Comm.dispatch, so the real protocol code runs.
 -- A real addon whisper to yourself checks the network side with your Forever name.
 
-local Test = { NAME = "Testeur Fictif", active = false, refuse = {} }
+local Test = { NAME = DUMMY, active = false, refuse = {} }
 ns.Test = Test
 
 local TEST_ITEMS = { 7966, 2841, 3576 } -- Solid Grinding Stone, Bronze Bar, Tin Bar
@@ -709,7 +756,8 @@ function Test.start()
   if ns.UI then ns.UI.show("board") end
 end
 
-function Test.stop(quiet)
+-- Takes the dummy away: its orders, its job for us, our orders it had taken.
+function Test.clear()
   Test.active = false
   for k, s in pairs(seen()) do
     if s.owner == Test.NAME then seen()[k] = nil end
@@ -718,6 +766,10 @@ function Test.stop(quiet)
   for _, o in pairs(own()) do
     if o.taker == Test.NAME then o.status, o.taker, o.takenAt = "open", nil, nil end
   end
+end
+
+function Test.stop(quiet)
+  Test.clear()
   if not quiet then ns.say(ns.T("TEST_STOPPED")) end
   ns.refresh()
 end

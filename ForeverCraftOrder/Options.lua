@@ -43,6 +43,14 @@ local function button(parent, width, onClick)
   return b
 end
 
+-- Puts a text in an edit box and shows its start: the game leaves the cursor at the end,
+-- so a long text would show only its last letters and look empty.
+local function fillBox(box, text)
+  if box:HasFocus() then return end
+  box:SetText(text)
+  box:SetCursorPosition(0)
+end
+
 -- The channel's state changes a moment after a join or a leave.
 local function refreshSoon()
   C_Timer.After(1, Options.refresh)
@@ -67,7 +75,7 @@ function Options.refresh()
   w.addon:SetChecked(s.publishTo == "addon")
 
   w.chLabel:SetText(T("O_CHANNEL"))
-  if not w.chName:HasFocus() then w.chName:SetText(ns.Channel.name()) end
+  fillBox(w.chName, ns.Channel.name())
   w.rename:SetText(T("O_RENAME"))
   local id = ns.Channel.id()
   w.chStatus:SetText(id and T("O_CH_IN", id) or T("O_CH_OUT"))
@@ -83,7 +91,7 @@ function Options.refresh()
   w.minimap:SetChecked(not s.minimapHide)
 
   w.tplLabel:SetText(T("O_TPL"))
-  if not w.tpl:HasFocus() then w.tpl:SetText(s.lineTemplate or T("LINE_TPL")) end
+  fillBox(w.tpl, s.lineTemplate or T("LINE_TPL"))
   w.tplSave:SetText(T("O_TPL_SAVE"))
   w.tplDefault:SetText(T("O_TPL_DEFAULT"))
   w.tplHelp:SetText(T("O_TPL_HELP"))
