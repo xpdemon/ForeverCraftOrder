@@ -11,7 +11,8 @@ local UI_FILES = { "Theme.lua", "UI.lua", "Browse.lua", "Options.lua", "Minimap.
 -- ---------------------------------------------------------------------------
 -- world: clock, timers, network
 
-local W = { t = 1000, server = 1800000000, timers = {}, clients = {}, mail = {}, failures = 0, checks = 0 }
+local W = { t = 1000, server = 1800000000, timers = {}, clients = {}, mail = {}, failures = 0, checks = 0,
+            kinds = {} }  -- [itemID] = the item's subclass, as the client's data gives it at once
 
 local function addTimer(delay, fn, interval)
   local tm = { at = W.t + delay, fn = fn, interval = interval }
@@ -178,6 +179,11 @@ local function newClient(name, opts)
     GetItemInfo = function(id) return "Objet " .. id, itemLink(id) end,
     GetItemIconByID = function() return 1 end,
     DoesItemExistByID = function() return true end,
+    GetItemInfoInstant = function(id)
+      local kind = W.kinds[id]
+      if type(kind) == "table" then return id, "Armure", kind[1], kind[2], 1, 4, 0 end -- { subclass, slot }
+      if kind then return id, "Arme", kind, "INVTYPE_WEAPON", 1, 2, 0 end
+    end,
   }
   env.C_ChatInfo = {
     GetChannelInfoFromIdentifier = function(n) return env.C_ChatInfo_info(n) end,
@@ -1277,6 +1283,67 @@ do
   check(ok, "formulaire au thème bleu nuit" .. (ok and "" or (" : " .. tostring(err))))
   ok, err = pcall(c.ns.Browse.show)
   check(ok, "catalogue au thème bleu nuit" .. (ok and "" or (" : " .. tostring(err))))
+  c.online = false
+end
+
+section("Catalogue rangé par catégorie")
+do
+  local c = newClient("Rangeur", { ui = true })
+  local B = c.ns.Browse
+  local forge = c.ns.CATALOG[1]
+  W.kinds[901], W.kinds[902], W.kinds[903] = "Dagues", "Dagues", "Épées à une main"
+  local list = {
+    { itemID = 901, name = "Dague A", prof = forge }, { itemID = 902, name = "Dague B", prof = forge },
+    { itemID = 903, name = "Épée", prof = forge }, { itemID = 904, name = "Truc", prof = forge },
+    { spellID = 905, name = "Enchanter des bottes - Agilité", prof = forge },
+  }
+  local function labels(lines)
+    local t = {}
+    for _, l in ipairs(lines) do t[#t + 1] = l.head and ("[" .. l.head.label .. " " .. l.head.count .. (l.head.folded and "+" or "-") .. "]") or l.name end
+    return table.concat(t, " | ")
+  end
+  local got = labels(B.layout(list, false))
+  local p = c.ns.lang() == "FR" and forge.frFR or forge.enUS
+  local want = ("[%s  ·  Dagues 2-] | Dague A | Dague B | [%s  ·  Enchanter des bottes 1-] | Enchanter des bottes - Agilité"
+    .. " | [%s  ·  Épées à une main 1-] | Épée | [%s  ·  Autres 1-] | Truc"):format(p, p, p, p)
+  check(got == want, "catégories : dagues, enchantement de bottes, épées, « Autres » en dernier (" .. got .. ")")
+
+  B.setFolded(p .. "Dagues", true)
+  got = labels(B.layout(list, false))
+  check(got:find("[" .. p .. "  ·  Dagues 2+] | [", 1, true) ~= nil and not got:find("Dague A", 1, true), "une catégorie repliée cache ses recettes")
+  got = labels(B.layout(list, true))
+  check(got:find("Dague A", 1, true) ~= nil, "une recherche ouvre toutes les catégories")
+  B.setFolded(p .. "Dagues", false)
+
+  local many = {}
+  W.kinds[906] = "Masses à une main"
+  for i = 1, 250 do many[i] = { itemID = 906, name = "Masse " .. i, prof = forge } end
+  local lines = B.layout(many, false)
+  check(#lines == 1 and lines[1].head.folded and lines[1].head.count == 250, "longue liste : catégories repliées au départ")
+
+  -- armor: one more level, by slot, in the order of the character sheet
+  c.env.INVTYPE_CHEST, c.env.INVTYPE_HAND, c.env.INVTYPE_FEET = "Torse", "Mains", "Pieds"
+  W.kinds[921], W.kinds[922] = { "Cuir", "INVTYPE_FEET" }, { "Cuir", "INVTYPE_ROBE" }
+  W.kinds[923], W.kinds[924] = { "Cuir", "INVTYPE_CHEST" }, { "Cuir", "INVTYPE_HAND" }
+  W.kinds[925] = { "Conteneur", "INVTYPE_BAG" }
+  local armor = {
+    { itemID = 921, name = "Bottes", prof = forge }, { itemID = 922, name = "Robe", prof = forge },
+    { itemID = 923, name = "Tunique", prof = forge }, { itemID = 924, name = "Gants", prof = forge },
+    { itemID = 925, name = "Sac", prof = forge }, { itemID = 901, name = "Dague A", prof = forge },
+  }
+  got = labels(B.layout(armor, false))
+  want = ("[%s  ·  Conteneur 1-] | Sac | [%s  ·  Cuir 4-] | [Torse 2-] | Robe | Tunique | [Mains 1-] | Gants | [Pieds 1-] | Bottes"
+    .. " | [%s  ·  Dagues 1-] | Dague A"):format(p, p, p)
+  check(got == want, "armure : sous-catégories par emplacement, robe avec le torse ; pas pour les armes ni un seul emplacement (" .. got .. ")")
+  local lines = B.layout(armor, false)
+  check(lines[4].head and lines[4].head.level == 2 and lines[3].head.level == 1, "les emplacements sont un 2e niveau")
+  local bigArmor = {}
+  for i = 1, 40 do bigArmor[i] = { itemID = i % 2 == 0 and 921 or 924, name = "Pièce " .. i, prof = forge } end
+  got = labels(B.layout(bigArmor, false))
+  check(got == ("[%s  ·  Cuir 40-] | [Mains 20+] | [Pieds 20+]"):format(p), "beaucoup de pièces : emplacements repliés au départ (" .. got .. ")")
+
+  local ok, err = pcall(B.show)
+  check(ok, "catalogue affiché par catégories" .. (ok and "" or (" : " .. tostring(err))))
   c.online = false
 end
 

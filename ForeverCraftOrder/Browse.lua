@@ -3,11 +3,16 @@
 -- beforehand: the game makes the link from the ID. Known crafters (Crafters.lua) show
 -- next to each recipe.
 --
+-- The recipes are grouped by category, as in the profession window: the item's subclass
+-- (Daggers, One-Handed Swords, Potions...), the start of an enchant's name (Enchant Boots).
+--
 --  +------------------+--------------------------------------------------------+
 --  | All professions  | [search.........]                         35 recipes   |
 --  | Blacksmithing 506|  Recipe                                   Crafters     |
---  | Tailoring     471|  [i] Copper Bracers                       2 crafters   |
---  | ...              |      Blacksmithing · Mail                 You can make |
+--  | Tailoring     471|  [-] Mail                                          12  |
+--  | ...              |  [i] Copper Bracers                       2 crafters   |
+--  |                  |      Blacksmithing · Mail                 You can make |
+--  |                  |  [+] Daggers                                        8  |
 --  +------------------+--------------------------------------------------------+
 local ADDON, ns = ...
 
@@ -18,11 +23,15 @@ local T = function(...) return ns.T(...) end
 local W, H = 740, 560
 local LEFT_W = 180          -- profession list
 local ROW_H, MAX_ROWS = 42, 200
+local HEAD_H = 28           -- a category's line
 local RIGHT_W = 130         -- crafters column
 local OFFER_W = 76          -- the Offer button, on the recipes this character knows
 local Th = ns.Theme
 local frame, search, scroll, content, emptyText, countText, loadText, title, headName, headWho, mineChip
-local profButtons, rows = {}, {}
+local profButtons, rows, heads = {}, {}, {}
+local folded = {}           -- [category key] = true (folded) / false (open), as clicked; else see FIT
+local FIT = MAX_ROWS        -- a list this long or shorter opens with every category unfolded
+local SUB_FIT = 30          -- a category with more recipes than this opens with its slots folded
 local selected = 0          -- index in ns.CATALOG, 0 = every profession
 local onlyMine = false      -- only the recipes this character knows
 local pickMode = "order"    -- a click on a row: order it, or offer it ("offer": opened from the offer form)
@@ -49,11 +58,13 @@ local function spellName(id)
   return nil
 end
 
--- the item's subclass ("Plate", "Cloth"...), from the client's own data, at once
+-- the item's subclass ("Plate", "Cloth"...), slot ("INVTYPE_CHEST") and class (2: weapon),
+-- from the client's own data, at once
 local function itemKind(id)
   if type(GetItemInfoInstantF) ~= "function" then return "" end
-  local ok, _, _, subType = pcall(GetItemInfoInstantF, id)
-  return ok and ns.str(subType) or ""
+  local ok, _, _, subType, slot, _, classID = pcall(GetItemInfoInstantF, id)
+  if not ok then return "" end
+  return ns.str(subType) or "", ns.str(slot), tonumber(classID)
 end
 
 -- the item's quality color, as in bags and tooltips (darker, for the light window)
@@ -90,6 +101,116 @@ local function entries()
           spellNames[id] = spellNames[id] or spellName(id)
           out[#out + 1] = { spellID = id, name = spellNames[id], prof = p }
         end
+      end
+    end
+  end
+  return out
+end
+
+-- The category of a recipe: the item's subclass, or the start of an enchant's name
+-- ("Enchant Boots - Minor Agility": "Enchant Boots"). The second value: "other" ones go last.
+function Browse.category(e)
+  if e.spellID then
+    local head = e.name and e.name:match("^(.-)%s+%-%s+.")
+    if head and head ~= "" then return head, false end
+    return T("CAT_ENCHANT"), false
+  end
+  local kind = itemKind(e.itemID)
+  if kind ~= "" then return kind, false end
+  return T("CAT_OTHER"), true
+end
+
+-- Slots in the order of the character sheet; the others after them, by name.
+local SLOT_ORDER = {
+  INVTYPE_HEAD = 1, INVTYPE_NECK = 2, INVTYPE_SHOULDER = 3, INVTYPE_CLOAK = 4, INVTYPE_CHEST = 5,
+  INVTYPE_BODY = 6, INVTYPE_TABARD = 7, INVTYPE_WRIST = 8, INVTYPE_HAND = 9, INVTYPE_WAIST = 10,
+  INVTYPE_LEGS = 11, INVTYPE_FEET = 12, INVTYPE_FINGER = 13, INVTYPE_TRINKET = 14,
+  INVTYPE_SHIELD = 15, INVTYPE_HOLDABLE = 16,
+}
+
+-- Where an item is worn: its name in the game's language ("Chest"), its rank and its key,
+-- or nil (not worn). Weapons have none here: their category already says it.
+function Browse.slot(e)
+  if not e.itemID then return nil end
+  local _, slot, classID = itemKind(e.itemID)
+  if not slot or slot == "" or slot == "INVTYPE_NON_EQUIP_IGNORE" or slot == "INVTYPE_NON_EQUIP" or classID == 2 then return nil end
+  if slot == "INVTYPE_ROBE" then slot = "INVTYPE_CHEST" end
+  return ns.str(_G[slot]) or slot, SLOT_ORDER[slot] or 50, slot
+end
+
+-- A category's recipes by slot, when they are worn in at least two slots (armor), or nil.
+local function bySlot(g)
+  local subs, order = {}, {}
+  for _, e in ipairs(g.items) do
+    local name, rank, slot = Browse.slot(e)
+    local k = slot or "~"
+    local sg = subs[k]
+    if not sg then
+      sg = { key = g.key .. "" .. k, label = name or T("CAT_OTHER"), rank = name and rank or 99, items = {} }
+      subs[k] = sg
+      order[#order + 1] = sg
+    end
+    sg.items[#sg.items + 1] = e
+  end
+  if #order < 2 then return nil end
+  table.sort(order, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    return a.label < b.label
+  end)
+  return order
+end
+
+-- Folds or opens a category (a click on its line).
+function Browse.setFolded(key, v)
+  folded[key] = v and true or false
+end
+
+-- The lines of the list: each category's line, then (unless folded) its slots' lines for
+-- armor, then the recipes. With every profession listed, the profession goes with the
+-- category. Searching opens them all.
+-- A line: { head = { key, label, count, folded, level = 1 or 2 } } or a recipe entry.
+function Browse.layout(list, searching)
+  local groups, order = {}, {}
+  for _, e in ipairs(list) do
+    local cat, other = Browse.category(e)
+    local prof = selected == 0 and profName(e.prof) or ""
+    local key = prof .. "\001" .. cat
+    local g = groups[key]
+    if not g then
+      g = { key = key, cat = cat, prof = prof, other = other, items = {},
+            label = prof ~= "" and (prof .. "  ·  " .. cat) or cat }
+      groups[key] = g
+      order[#order + 1] = g
+    end
+    g.items[#g.items + 1] = e
+  end
+  table.sort(order, function(a, b)
+    if a.prof ~= b.prof then return a.prof < b.prof end
+    if a.other ~= b.other then return b.other end
+    return a.cat < b.cat
+  end)
+  local out = {}
+  local function isFolded(key, byDefault)
+    if searching then return false end
+    if folded[key] == nil then return byDefault end
+    return folded[key]
+  end
+  local function add(key, label, items, level, byDefault)
+    local closed = isFolded(key, byDefault)
+    out[#out + 1] = { head = { key = key, label = label, count = #items, folded = closed, level = level } }
+    return not closed
+  end
+  for _, g in ipairs(order) do
+    if add(g.key, g.label, g.items, 1, #list > FIT) then
+      local subs = bySlot(g)
+      if subs then
+        for _, sg in ipairs(subs) do
+          if add(sg.key, sg.label, sg.items, 2, #g.items > SUB_FIT) then
+            for _, e in ipairs(sg.items) do out[#out + 1] = e end
+          end
+        end
+      else
+        for _, e in ipairs(g.items) do out[#out + 1] = e end
       end
     end
   end
@@ -163,8 +284,6 @@ local function getRow(i)
   if rows[i] then return rows[i] end
   local r = CreateFrame("Button", nil, content)
   r:SetHeight(ROW_H)
-  r:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
-  r:SetPoint("RIGHT", content, "RIGHT", 0, 0)
   Th.fill(r, i % 2 == 0 and Th.C.alt or Th.C.surface, 1)
   Th.fill(r, Th.C.hover, 0.06, "HIGHLIGHT")
   local sep = Th.line(r)
@@ -207,6 +326,51 @@ local function getRow(i)
   r:SetScript("OnLeave", function() GameTooltip:Hide() end)
   rows[i] = r
   return r
+end
+
+-- a category's line: click to fold or open it
+local function getHead(i)
+  if heads[i] then return heads[i] end
+  local h = CreateFrame("Button", nil, content)
+  h:SetHeight(HEAD_H)
+  h.bg = Th.fill(h, Th.C.side, 1)
+  h.bgSub = Th.fill(h, Th.C.alt, 1)
+  Th.fill(h, Th.C.hover, 0.06, "HIGHLIGHT")
+  local sep = Th.line(h)
+  sep:SetPoint("BOTTOMLEFT"); sep:SetPoint("BOTTOMRIGHT")
+  h.sign = h:CreateTexture(nil, "ARTWORK")
+  h.sign:SetSize(14, 14)
+  h.sign:SetPoint("LEFT", 10, 0)
+  h.label = Th.text(h, Th.F.text)
+  h.label:SetPoint("LEFT", h.sign, "RIGHT", 8, 0)
+  h.count = Th.text(h, Th.F.muted, "RIGHT")
+  h.count:SetPoint("RIGHT", -12, 0)
+  h:SetScript("OnClick", function(self)
+    if not self.head or self.searching then return end
+    Browse.setFolded(self.head.key, not self.head.folded)
+    Browse.refresh()
+  end)
+  heads[i] = h
+  return h
+end
+
+local function place(f, y)
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+  f:SetPoint("RIGHT", content, "RIGHT", 0, 0)
+  f:Show()
+end
+
+local function setHead(h, head, searching)
+  h.head, h.searching = head, searching
+  h.sign:SetTexture(head.folded and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
+  local sub = head.level == 2
+  h.sign:SetPoint("LEFT", sub and 30 or 10, 0)
+  h.bg:SetShown(not sub)
+  h.bgSub:SetShown(sub)
+  h.label:SetFontObject(sub and Th.F.small or Th.F.text)
+  h.label:SetText(head.label)
+  h.count:SetText(head.count)
 end
 
 local function setRow(r, e)
@@ -293,16 +457,34 @@ function Browse.refresh()
   headName:SetText(T("CAT_HEAD_RECIPE"))
   headWho:SetText(T("CAT_HEAD_WHO"))
 
-  local list, loading = Browse.results(search:GetText())
-  local shown = math.min(#list, MAX_ROWS)
-  for i = 1, shown do setRow(getRow(i), list[i]) end
-  for i = shown + 1, #rows do rows[i]:Hide() end
-  content:SetHeight(math.max(10, shown * ROW_H))
+  local text = search:GetText() or ""
+  local list, loading = Browse.results(text)
+  local searching = text:match("%S") ~= nil
+  local y, nr, nh, cut = 0, 0, 0, false
+  for _, line in ipairs(Browse.layout(list, searching)) do
+    if line.head then
+      nh = nh + 1
+      local h = getHead(nh)
+      place(h, y)
+      setHead(h, line.head, searching)
+      y = y + HEAD_H
+    else
+      if nr >= MAX_ROWS then cut = true; break end
+      nr = nr + 1
+      local r = getRow(nr)
+      place(r, y)
+      setRow(r, line)
+      y = y + ROW_H
+    end
+  end
+  for i = nr + 1, #rows do rows[i]:Hide() end
+  for i = nh + 1, #heads do heads[i]:Hide() end
+  content:SetHeight(math.max(10, y))
   Th.updateScroll(scroll)
   local empty = "CAT_EMPTY"
   if onlyMine then empty = ns.Recipes.canCraft(nil, nil) == nil and "CAT_EMPTY_NOPROF" or "CAT_EMPTY_MINE" end
   emptyText:SetText(#list == 0 and T(empty) or "")
-  countText:SetText(#list > MAX_ROWS and T("CAT_MORE", #list) or T("CAT_COUNT", #list))
+  countText:SetText(cut and T("CAT_MORE", #list) or T("CAT_COUNT", #list))
   loadText:SetText(loading > 0 and T("CAT_LOADING", loading) or "")
 end
 
@@ -346,12 +528,12 @@ local function build()
     Browse.refresh()
   end)
   mineChip:SetPoint("LEFT", search, "RIGHT", 10, 0)
-  countText = Th.text(frame, Th.F.muted, "RIGHT")
-  countText:SetPoint("TOPRIGHT", -24, -59)
 
   -- column titles
   headName = Th.text(frame, Th.F.muted)
   headName:SetPoint("TOPLEFT", LEFT_W + 22, -92)
+  countText = Th.text(frame, Th.F.muted)
+  countText:SetPoint("LEFT", headName, "RIGHT", 14, 0)
   headWho = Th.text(frame, Th.F.muted, "RIGHT")
   headWho:SetPoint("TOPRIGHT", -38, -92)
   local hl = Th.line(frame)
