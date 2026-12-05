@@ -1263,6 +1263,18 @@ do
   check(ok1 and ok2 and alchi.ns.UI.formMode() == "offer", "onglet Offres et formulaire d'offre" .. (ok1 and "" or (" : " .. tostring(e1))) .. (ok2 and "" or (" : " .. tostring(e2))))
   local ok3, e3 = pcall(alchi.ns.Browse.show)
   check(ok3, "catalogue avec le bouton Proposer" .. (ok3 and "" or (" : " .. tostring(e3))))
+  -- opened from the offer form: only this character's recipes
+  local B = alchi.ns.Browse
+  local all = #B.results("")
+  B.show("offer")
+  local mineList = B.results("")
+  local onlyKnown = #mineList > 0
+  for _, e in ipairs(mineList) do onlyKnown = onlyKnown and alchi.ns.Recipes.canCraft(e.itemID, e.spellID) == true end
+  check(B.onlyMine() and onlyKnown and #mineList < all, ("catalogue « Mes recettes » : %d sur %d"):format(#mineList, all))
+  B.show()
+  check(B.onlyMine(), "rouvert sans mode : le filtre reste")
+  B.show("order")
+  check(not B.onlyMine() and #B.results("") == all, "rouvert pour une commande : toutes les recettes")
 
   -- relayed by the sync to a player who was not there
   local p, at = A.unpack(A.pack({ id = "ab12", itemID = 12360, price = 50, mats = 2, provided = 3, postedAt = W.server - 100,

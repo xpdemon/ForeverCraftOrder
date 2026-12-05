@@ -50,7 +50,8 @@ semaines sans nouvelles. Ces envois passent après tous les autres messages : il
 une acceptation.
 
 **Offres de services** : l'inverse d'une commande. Un artisan propose une recette qu'il connaît (bouton
-« Proposer » du catalogue, ou « Je propose mes services » dans l'onglet « Mes annonces ») avec un prix et
+« Proposer » du catalogue, ou « Je propose mes services » dans l'onglet « Mes annonces », dont le bouton
+« Catalogue... » ne montre alors que tes recettes, filtre « Mes recettes ») avec un prix et
 qui apporte les compos, par exemple une transmutation d'arcanite à 5 po, compos à apporter. Elle se
 publie comme une commande (Entrée dans le chat), avec son propre code `<FCO+...>`.
 - Seules les recettes connues de ce personnage peuvent être proposées (lues dans sa fenêtre de métier).

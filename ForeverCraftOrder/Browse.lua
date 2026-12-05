@@ -21,9 +21,11 @@ local ROW_H, MAX_ROWS = 42, 200
 local RIGHT_W = 130         -- crafters column
 local OFFER_W = 76          -- the Offer button, on the recipes this character knows
 local Th = ns.Theme
-local frame, search, scroll, content, emptyText, countText, loadText, title, headName, headWho
+local frame, search, scroll, content, emptyText, countText, loadText, title, headName, headWho, mineChip
 local profButtons, rows = {}, {}
 local selected = 0          -- index in ns.CATALOG, 0 = every profession
+local onlyMine = false      -- only the recipes this character knows
+local pickMode = "order"    -- a click on a row: order it, or offer it ("offer": opened from the offer form)
 local requested = {}        -- item IDs whose data was asked from the server
 local REQUESTS = 60         -- new item requests per refresh (the next ones come as names arrive)
 local refreshPending = false
@@ -67,18 +69,27 @@ end
 -- names already read (a search runs on every key typed: thousands of lookups otherwise)
 local itemNames, spellNames = {}, {}
 
+-- With "my recipes" on, only what this character knows.
+local function shown(itemID, spellID)
+  return not onlyMine or ns.Recipes.canCraft(itemID, spellID) == true
+end
+
 -- entries: { itemID or spellID, name (nil while loading), prof }
 local function entries()
   local out = {}
   for i, p in ipairs(ns.CATALOG or {}) do
     if selected == 0 or selected == i then
       for _, id in ipairs(p.items) do
-        itemNames[id] = itemNames[id] or ns.itemName(id)
-        out[#out + 1] = { itemID = id, name = itemNames[id], prof = p }
+        if shown(id) then
+          itemNames[id] = itemNames[id] or ns.itemName(id)
+          out[#out + 1] = { itemID = id, name = itemNames[id], prof = p }
+        end
       end
       for _, id in ipairs(p.enchants) do
-        spellNames[id] = spellNames[id] or spellName(id)
-        out[#out + 1] = { spellID = id, name = spellNames[id], prof = p }
+        if shown(nil, id) then
+          spellNames[id] = spellNames[id] or spellName(id)
+          out[#out + 1] = { spellID = id, name = spellNames[id], prof = p }
+        end
       end
     end
   end
@@ -144,7 +155,7 @@ local function showTooltip(self)
   end
   if ns.UI then ns.UI.addReagentLines({ itemID = e.itemID, spellID = e.spellID, qty = 1 }) end
   GameTooltip:AddLine(" ")
-  GameTooltip:AddLine(T("CAT_PICK_TT"), 0.8, 0.8, 0.8)
+  GameTooltip:AddLine(T(pickMode == "offer" and "CAT_PICK_OFFER_TT" or "CAT_PICK_TT"), 0.8, 0.8, 0.8)
   GameTooltip:Show()
 end
 
@@ -191,7 +202,7 @@ local function getRow(i)
   r.kind:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 10, 1)
   r.kind:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + OFFER_W + 28), 0)
 
-  r:SetScript("OnClick", function(self) if self.entry then Browse.pick(self.entry) end end)
+  r:SetScript("OnClick", function(self) if self.entry then Browse.pick(self.entry, pickMode) end end)
   r:SetScript("OnEnter", showTooltip)
   r:SetScript("OnLeave", function() GameTooltip:Hide() end)
   rows[i] = r
@@ -231,7 +242,11 @@ end
 
 local function profCount(i)
   local p = ns.CATALOG[i]
-  return #p.items + #p.enchants
+  if not onlyMine then return #p.items + #p.enchants end
+  local n = 0
+  for _, id in ipairs(p.items) do if shown(id) then n = n + 1 end end
+  for _, id in ipairs(p.enchants) do if shown(nil, id) then n = n + 1 end end
+  return n
 end
 
 local function makeProfButton(i)
@@ -260,17 +275,21 @@ end
 
 function Browse.refresh()
   if not (frame and frame:IsShown()) then return end
-  title:SetText(T("CAT_TITLE"))
-  local total = 0
-  for i, p in ipairs(ns.CATALOG) do total = total + #p.items + #p.enchants end
+  title:SetText(T(pickMode == "offer" and "CAT_TITLE_OFFER" or "CAT_TITLE"))
+  local total, counts = 0, {}
+  for i in ipairs(ns.CATALOG) do
+    counts[i] = profCount(i)
+    total = total + counts[i]
+  end
   for i, b in pairs(profButtons) do
     b.label:SetText(i == 0 and T("CAT_ALL") or profName(ns.CATALOG[i]))
     b.label:SetFontObject(i == selected and Th.F.text or Th.F.muted)
-    b.count:SetText(i == 0 and total or profCount(i))
+    b.count:SetText(i == 0 and total or counts[i])
     b.sel:SetShown(i == selected)
     b.bar:SetShown(i == selected)
   end
   search.hint:SetText(T("CAT_SEARCH_HINT"))
+  Th.setChip(mineChip, T("CAT_MINE"), onlyMine)
   headName:SetText(T("CAT_HEAD_RECIPE"))
   headWho:SetText(T("CAT_HEAD_WHO"))
 
@@ -280,7 +299,9 @@ function Browse.refresh()
   for i = shown + 1, #rows do rows[i]:Hide() end
   content:SetHeight(math.max(10, shown * ROW_H))
   Th.updateScroll(scroll)
-  emptyText:SetText(#list == 0 and T("CAT_EMPTY") or "")
+  local empty = "CAT_EMPTY"
+  if onlyMine then empty = ns.Recipes.canCraft(nil, nil) == nil and "CAT_EMPTY_NOPROF" or "CAT_EMPTY_MINE" end
+  emptyText:SetText(#list == 0 and T(empty) or "")
   countText:SetText(#list > MAX_ROWS and T("CAT_MORE", #list) or T("CAT_COUNT", #list))
   loadText:SetText(loading > 0 and T("CAT_LOADING", loading) or "")
 end
@@ -315,10 +336,16 @@ local function build()
   sep:SetPoint("BOTTOMLEFT", LEFT_W + 6, 1)
   sep:SetWidth(1)
 
-  search = Th.input(frame, 300)
+  search = Th.input(frame, 260)
   search:SetPoint("TOPLEFT", LEFT_W + 22, -52)
   search:HookScript("OnTextChanged", function() Th.scrollTop(scroll); Browse.refresh() end)
   search:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
+  mineChip = Th.chip(frame, function()
+    onlyMine = not onlyMine
+    Th.scrollTop(scroll)
+    Browse.refresh()
+  end)
+  mineChip:SetPoint("LEFT", search, "RIGHT", 10, 0)
   countText = Th.text(frame, Th.F.muted, "RIGHT")
   countText:SetPoint("TOPRIGHT", -24, -59)
 
@@ -344,13 +371,25 @@ local function build()
   emptyText:SetPoint("CENTER", scroll, "CENTER", 0, 0)
 end
 
-function Browse.toggle()
+-- mode: what a click on a row does, "order" or "offer" (from the offer form: then only
+-- this character's recipes are listed at first). nil: order, the filter as it was.
+local function setMode(mode)
+  pickMode = mode == "offer" and "offer" or "order"
+  if mode then onlyMine = mode == "offer" end
+end
+
+function Browse.toggle(mode)
   if not frame then build() end
+  setMode(mode)
   frame:SetShown(not frame:IsShown())
 end
 
-function Browse.show()
+function Browse.show(mode)
   if not frame then build() end
+  setMode(mode)
   frame:Show()
   Browse.refresh()
 end
+
+-- Whether only this character's recipes are listed (for the tests).
+function Browse.onlyMine() return onlyMine end

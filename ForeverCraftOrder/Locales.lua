@@ -161,6 +161,11 @@ local FR = {
   OFFER_UNAVAILABLE = "L'offre de %s n'est plus disponible (%s).",
   OFFLINE_OFFER = "%s n'est pas connecté : réservation annulée.",
   RV_taken = "déjà réservée", RV_unknown = "retirée", RV_draft = "pas encore publiée", RV_other = "indisponible",
+  CAT_MINE = "Mes recettes",
+  CAT_TITLE_OFFER = "Catalogue : que proposer ?",
+  CAT_PICK_OFFER_TT = "Clic : proposer cette recette",
+  CAT_EMPTY_MINE = "Aucune de tes recettes ne correspond.",
+  CAT_EMPTY_NOPROF = "L'addon ne connaît encore aucune de tes recettes.\nOuvre une fois ta fenêtre de métier, puis reviens ici.",
   CAT_OFFER = "Proposer",
   CAT_OFFER_TT = "Proposer tes services pour cette recette : tu fixes le prix et qui apporte les compos.",
 
@@ -348,6 +353,11 @@ local EN = {
   OFFER_UNAVAILABLE = "%s's offer is no longer available (%s).",
   OFFLINE_OFFER = "%s is not online: reservation cancelled.",
   RV_taken = "already reserved", RV_unknown = "removed", RV_draft = "not posted yet", RV_other = "unavailable",
+  CAT_MINE = "My recipes",
+  CAT_TITLE_OFFER = "Catalog: what to offer?",
+  CAT_PICK_OFFER_TT = "Click: offer this recipe",
+  CAT_EMPTY_MINE = "None of your recipes matches.",
+  CAT_EMPTY_NOPROF = "The addon does not know any of your recipes yet.\nOpen your profession window once, then come back.",
   CAT_OFFER = "Offer",
   CAT_OFFER_TT = "Offer your services for this recipe: you set the price and who brings the mats.",
 
