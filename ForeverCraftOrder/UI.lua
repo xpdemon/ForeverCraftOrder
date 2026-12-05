@@ -1,7 +1,8 @@
--- ForeverCraftOrder - UI: one window, three tabs.
---   board  other players' open orders (accept, whisper)
---   mine   the order form and this character's orders
---   jobs   orders this character accepted
+-- ForeverCraftOrder - UI: one window, four tabs.
+--   board   other players' open orders (accept, whisper)
+--   offers  other crafters' offers (whisper)
+--   mine    the form (an order, or an offer of ours) and this character's orders and offers
+--   jobs    orders this character accepted
 -- Every text is set in UI.refresh, so a language change shows at once. Look: Theme.lua.
 local ADDON, ns = ...
 
@@ -11,12 +12,13 @@ ns.UI = UI
 local T = function(...) return ns.T(...) end
 local W, H, ROW_H = 660, 580, 48
 local frame, scroll, content, emptyText, statusText, title, optionsButton
-local TABS = { "board", "mine", "jobs" }
-local LIST_TOP = { board = -126, mine = -270, jobs = -92 }
-local ROWS = { -12, -44, -76, -108, -140 }   -- the order form's lines (centres)
+local TABS = { "board", "offers", "mine", "jobs" }
+local LIST_TOP = { board = -126, offers = -126, mine = -302, jobs = -92 }
+local ROWS = { -12, -44, -76, -108, -140 }   -- the form's lines (centres)
 local MAX_REAGENTS = 8
 local tabButtons, rows, form = {}, {}, {}
 local current = "board"
+local formMode = "order"    -- the form posts an order, or an offer of ours
 local matsMode = 0
 local provided = 0          -- reagents the buyer gives, bit i-1 for reagent i (see ns.reagents)
 local formKey               -- the recipe in the form, to start its reagents afresh when it changes
@@ -180,8 +182,57 @@ local function boardData()
   return out, T(empty)
 end
 
+-- "dispo maintenant" in green, or "dispo dans 14 h" in orange
+local function readyText(wait)
+  if wait <= 0 then return "|cff40ff40" .. T("READY_NOW") .. "|r" end
+  return "|cffff9933" .. T("READY_IN", ns.Offers.waitText(wait)) .. "|r"
+end
+
+local function offerDetail(o)
+  return ns.Offers.priceText(o.price) .. " · " .. ns.Offers.matsText(o.mats, o) .. " · " .. readyText(ns.Offers.waitLeft(o))
+end
+
+local function offersData()
+  local only = ns.db.settings.onlyReady
+  local filter = only and function(s) return ns.Offers.waitLeft(s) <= 0 end or nil
+  local out = {}
+  for _, s in ipairs(ns.Offers.board(filter)) do
+    local checked = ns.Offers.verified(s) and ("  |cff40ff40" .. T("VERIFIED") .. "|r") or ""
+    out[#out + 1] = {
+      itemID = s.itemID, spellID = s.spellID, order = s,
+      name = itemText(s.itemID, s.link, s.spellID),
+      detail = offerDetail(s),
+      meta = ns.shortName(s.owner) .. " · " .. ns.ageText(s.postedAt) .. (s.via == "sync" and (" · " .. T("RELAYED")) or "") .. checked,
+      actions = {
+        { label = T("WHISPER"), fn = function() whisper(s.owner) end },
+      },
+    }
+  end
+  return out, T(only and "EMPTY_OFFERS_READY" or "EMPTY_OFFERS")
+end
+
+local function ownOffersData(out)
+  for _, o in ipairs(ns.Offers.ownList()) do
+    local id = o.id
+    local meta, first
+    if o.status == "draft" then
+      meta = T("ST_OFFER_DRAFT")
+      first = { label = T("PUBLISH"), fn = function() ns.Offers.republish(id) end }
+    else
+      meta = T("ST_OFFER_OPEN", ns.ageText(o.postedAt)) .. (ns.Offers.isExpired(o) and T("ST_EXPIRED") or "")
+      local wait = ns.Offers.repostIn(o)
+      first = { label = wait > 0 and T("REPOST_IN", ns.Offers.waitText(wait)) or T("REPUBLISH"), disabled = wait > 0,
+                fn = function() ns.Offers.republish(id) end }
+    end
+    out[#out + 1] = { itemID = o.itemID, spellID = o.spellID, order = o, name = itemText(o.itemID, o.link, o.spellID),
+      detail = offerDetail(o), meta = meta,
+      actions = { first, { label = T("REMOVE"), fn = function() ns.Offers.remove(id) end } } }
+  end
+end
+
 local function mineData()
   local out = {}
+  ownOffersData(out)
   for _, o in ipairs(ns.Orders.ownList()) do
     local id = o.id
     local meta, actions
@@ -230,7 +281,7 @@ local function jobsData()
   return out, T("EMPTY_JOBS")
 end
 
-local DATA = { board = boardData, mine = mineData, jobs = jobsData }
+local DATA = { board = boardData, offers = offersData, mine = mineData, jobs = jobsData }
 
 -- ---------------------------------------------------------------------------
 -- order form (mine)
@@ -252,7 +303,8 @@ local function refreshReagents()
     formKey = key
     provided = (list and matsMode == 1) and allMask(list) or 0
   end
-  local qty = tonumber(form.qty:GetText()) or 1
+  local offer = formMode == "offer"
+  local qty = offer and 1 or (tonumber(form.qty:GetText()) or 1)
   form.rLabel:SetText(label("F_REAGENTS"))
   for i = 1, MAX_REAGENTS do
     local b, r = form.reagents[i], list and list[i]
@@ -271,7 +323,7 @@ local function refreshReagents()
       b:Hide()
     end
   end
-  local hint = "F_REAGENTS_HINT"
+  local hint = offer and "F_REAGENTS_HINT_OFFER" or "F_REAGENTS_HINT"
   if not craft then hint = "F_REAGENTS_NONE"
   elseif not list then
     local many = ns.REAGENTS and ns.REAGENTS[craft.spellID and ("e" .. craft.spellID) or craft.itemID] == false
@@ -291,14 +343,34 @@ local function chain(chips)
   end
 end
 
+-- Offer form: when the recipe can be made, or why it cannot be offered.
+local function offerInfo(craft)
+  if not craft then return "" end
+  local can = ns.Recipes.canCraft(craft.itemID, craft.spellID)
+  if can == nil then return "|cffff9933" .. T("F_OFFER_NOPROF") .. "|r" end
+  if not can then return "|cffff6060" .. T("F_OFFER_UNKNOWN") .. "|r" end
+  local wait = ns.Recipes.cooldownLeft(craft.itemID, craft.spellID)
+  return wait > 0 and ("|cffff9933" .. T("F_OFFER_WAIT", ns.Offers.waitText(wait)) .. "|r")
+    or ("|cff40ff40" .. T("READY_NOW") .. "|r")
+end
+
 local function refreshForm()
   refreshReagents()
+  local offer = formMode == "offer"
+  Th.setChip(form.modeOrder, T("MODE_ORDER"), not offer)
+  Th.setChip(form.modeOffer, T("MODE_OFFER"), offer)
+  chain({ form.modeOrder, form.modeOffer })
   form.l1:SetText(label("F_ITEM"))
-  form.l2:SetText(label("F_QTY"))
+  form.l2:SetText(label(offer and "F_PRICE" or "F_QTY"))
   form.l3:SetText(label("F_TIP"))
+  for _, w in ipairs({ form.qty, form.l3, form.tip }) do w:SetShown(not offer) end
+  form.price:SetShown(offer)
+  form.offerInfo:SetShown(offer)
   form.item.hint:SetText(T("F_ITEM_HINT"))
   form.matsLabel:SetText(label("F_MATS_LABEL"))
-  for m = 0, 2 do Th.setChip(form.mats[m], ns.matsText(m), matsMode == m) end
+  for m = 0, 2 do
+    Th.setChip(form.mats[m], offer and ns.Offers.matsText(m) or ns.matsText(m), matsMode == m)
+  end
   chain({ form.mats[0], form.mats[1], form.mats[2] })
   form.targetLabel:SetText(label("F_TARGET_LABEL"))
   local toAddon = ns.db.settings.publishTo == "addon"
@@ -312,6 +384,7 @@ local function refreshForm()
   form.catalog:SetText(T("CAT_BUTTON"))
   local craft = ns.craftFromText(form.item:GetText())
   form.preview:SetTexture(craft and ns.craftIcon(craft) or nil)
+  form.offerInfo:SetText(offer and offerInfo(craft) or "")
 end
 
 local function done()
@@ -319,30 +392,38 @@ local function done()
   form.qty:SetText("1")
 end
 
+-- An order, or an offer of ours, from the form; link: the game's own.
+local function create(itemID, link, spellID)
+  local o, err
+  if formMode == "offer" then
+    o, err = ns.Offers.create(itemID, link, tonumber(form.price:GetText()) or 0, matsMode, spellID, provided)
+    if not o then ns.say(T("F_OFFER_FAILED", err)); return end
+  else
+    o, err = ns.Orders.create(itemID, link, tonumber(form.qty:GetText()) or 1, matsMode,
+      tonumber(form.tip:GetText()) or 0, spellID, provided)
+    if not o then ns.say(T("F_FAILED", err)); return end
+  end
+  done()
+end
+
 local function publish()
   local text = form.item:GetText()
   local craft = ns.craftFromText(text)
   if not craft then ns.say(T("F_NEED_ITEM")); return end
-  local qty = tonumber(form.qty:GetText()) or 1
-  local tip = tonumber(form.tip:GetText()) or 0
   if ns.db.settings.publishTo == "addon" then ns.Channel.join() end -- now, while we have the click
   if craft.spellID then
     -- the game's own link: the one shift-clicked into the box, else GetSpellLink's
     local link = ns.linkInText(text)
     if not (link and ns.craftFromText(link).spellID == craft.spellID) then link = ns.spellLink(craft.spellID) end
     if not link then ns.say(T("F_NOT_FOUND", craft.spellID)); return end
-    local o, err = ns.Orders.create(nil, link, qty, matsMode, tip, craft.spellID, provided)
-    if not o then ns.say(T("F_FAILED", err)); return end
-    done()
+    create(nil, link, craft.spellID)
     return
   end
   local id = craft.itemID
   ns.loadItem(id, function()
     local link = ns.itemLink(id)
     if not link then ns.say(T("F_NOT_FOUND", id)); return end
-    local o, err = ns.Orders.create(id, link, qty, matsMode, tip, nil, provided)
-    if not o then ns.say(T("F_FAILED", err)); return end
-    done()
+    create(id, link, nil)
   end)
 end
 
@@ -357,10 +438,20 @@ end
 
 
 local function buildForm()
+  -- what the form posts: an order, or an offer of ours
+  local bar = CreateFrame("Frame", nil, frame)
+  bar:SetPoint("TOPLEFT", 18, -92)
+  bar:SetPoint("TOPRIGHT", -18, -92)
+  bar:SetHeight(24)
+  form.modeBar = bar
+  form.modeOrder = Th.chip(bar, clicked(function() UI.setMode("order") end))
+  form.modeOrder:SetPoint("LEFT", 0, 0)
+  form.modeOffer = Th.chip(bar, clicked(function() UI.setMode("offer") end))
+
   -- one line per question: the question on the left, the answer from COL on
   local p = CreateFrame("Frame", nil, frame)
-  p:SetPoint("TOPLEFT", 18, -96)
-  p:SetPoint("TOPRIGHT", -18, -96)
+  p:SetPoint("TOPLEFT", 18, -128)
+  p:SetPoint("TOPRIGHT", -18, -128)
   p:SetHeight(156)
   form.panel = p
   local COL = 110
@@ -409,6 +500,12 @@ local function buildForm()
   form.tip = Th.input(p, 80, true)
   form.tip:SetPoint("LEFT", form.l3, "RIGHT", 10, 0)
   form.tip:SetText("0")
+  -- an offer: its price, and whether the recipe can be offered and made now
+  form.price = Th.input(p, 80, true)
+  form.price:SetPoint("LEFT", p, "TOPLEFT", COL, ROWS[2])
+  form.price:SetText("0")
+  form.offerInfo = Th.text(p, Th.F.small)
+  form.offerInfo:SetPoint("LEFT", form.price, "RIGHT", 16, 0)
 
   -- mats: three chips
   form.matsLabel = rowLabel(ROWS[3])
@@ -441,8 +538,9 @@ local function buildForm()
       GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
       GameTooltip:SetItemByID(self.reagent.id)
       GameTooltip:AddLine(" ")
-      if self.given then GameTooltip:AddLine(T("R_YOU_GIVE"), 0.4, 1, 0.4)
-      else GameTooltip:AddLine(T("R_CRAFTER_GIVES"), 1, 0.6, 0.25) end
+      local offer = formMode == "offer"
+      if self.given then GameTooltip:AddLine(T(offer and "R_BUYER_BRINGS" or "R_YOU_GIVE"), 0.4, 1, 0.4)
+      else GameTooltip:AddLine(T(offer and "R_YOU_BRING" or "R_CRAFTER_GIVES"), 1, 0.6, 0.25) end
       GameTooltip:AddLine(T("R_CLICK"), 0.8, 0.8, 0.8)
       GameTooltip:Show()
     end)
@@ -465,8 +563,8 @@ local function buildForm()
   form.publish:SetScript("OnClick", clicked(publish))
 
   form.line = Th.line(frame)
-  form.line:SetPoint("TOPLEFT", 16, -262)
-  form.line:SetPoint("TOPRIGHT", -16, -262)
+  form.line:SetPoint("TOPLEFT", 16, -294)
+  form.line:SetPoint("TOPRIGHT", -16, -294)
 
   -- shift-click on an item or an enchant while our box has the focus puts its link there
   local function onInsert(text)
@@ -509,7 +607,8 @@ local function build()
   form.board:SetPoint("TOPRIGHT", -18, -92)
   form.board:SetHeight(24)
   form.only = Th.chip(form.board, clicked(function()
-    ns.db.settings.onlyCraftable = not ns.db.settings.onlyCraftable
+    local s = ns.db.settings
+    if current == "offers" then s.onlyReady = not s.onlyReady else s.onlyCraftable = not s.onlyCraftable end
     UI.refresh()
   end))
   form.only:SetPoint("LEFT", 0, 0)
@@ -541,13 +640,17 @@ function UI.refresh()
 
   title:SetText(T("TITLE"))
   optionsButton:SetText(T("OPTIONS"))
-  Th.setChip(form.only, T("ONLY_CRAFTABLE"), ns.db.settings.onlyCraftable and true or false)
+  local s = ns.db.settings
+  if current == "offers" then Th.setChip(form.only, T("ONLY_READY"), s.onlyReady and true or false)
+  else Th.setChip(form.only, T("ONLY_CRAFTABLE"), s.onlyCraftable and true or false) end
   form.sync:SetText(T("SYNC"))
 
-  local counts = { board = #ns.Orders.board(), mine = #ns.Orders.ownList(), jobs = #ns.Orders.jobs() }
+  local counts = { board = #ns.Orders.board(), offers = #ns.Offers.board(),
+    mine = #ns.Orders.ownList() + ns.Offers.count(), jobs = #ns.Orders.jobs() }
   for t, b in pairs(tabButtons) do Th.setTab(b, T("TAB_" .. t), counts[t], t == current) end
 
-  form.board:SetShown(current == "board")
+  form.board:SetShown(current == "board" or current == "offers")
+  form.modeBar:SetShown(current == "mine")
   form.panel:SetShown(current == "mine")
   form.line:SetShown(current == "mine")
   if current == "mine" then refreshForm() end
@@ -564,8 +667,10 @@ function UI.refresh()
   emptyText:SetText(#data == 0 and empty or "")
 
   local status
-  if current == "mine" then
-    status = T("STATUS_MINE", counts.mine, ns.MAX_OWN, ns.db.settings.expireMinutes)
+  if current == "mine" and formMode == "offer" then
+    status = T("STATUS_OFFERS", ns.Offers.count(), ns.MAX_OFFERS, ns.db.settings.expireMinutes)
+  elseif current == "mine" then
+    status = T("STATUS_MINE", #ns.Orders.ownList(), ns.MAX_OWN, ns.db.settings.expireMinutes)
   else
     local profs = ns.Recipes.professions()
     status = #profs > 0 and T("STATUS_PROFS", table.concat(profs, ", ")) or T("STATUS_NOPROF")
@@ -579,12 +684,22 @@ function UI.toggle()
   frame:SetShown(not frame:IsShown())
 end
 
--- A recipe picked in the catalog: its link goes into the order form.
-function UI.useCraft(link)
+-- A recipe picked in the catalog: its link goes into the form. mode: "offer" for an offer
+-- of ours, "order" for an order; nil keeps the form as it is.
+function UI.useCraft(link, mode)
+  if mode then formMode = mode end
   UI.show("mine")
   form.item:SetText(link)
-  form.qty:SetFocus()
+  if formMode == "offer" then form.price:SetFocus() else form.qty:SetFocus() end
 end
+
+-- The form posts an order ("order") or an offer of ours ("offer").
+function UI.setMode(mode)
+  formMode = mode == "offer" and "offer" or "order"
+  UI.refresh()
+end
+
+function UI.formMode() return formMode end
 
 function UI.formItemText() return form.item and form.item:GetText() or "" end
 

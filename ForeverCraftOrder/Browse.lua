@@ -19,6 +19,7 @@ local W, H = 740, 560
 local LEFT_W = 180          -- profession list
 local ROW_H, MAX_ROWS = 42, 200
 local RIGHT_W = 130         -- crafters column
+local OFFER_W = 76          -- the Offer button, on the recipes this character knows
 local Th = ns.Theme
 local frame, search, scroll, content, emptyText, countText, loadText, title, headName, headWho
 local profButtons, rows = {}, {}
@@ -109,17 +110,19 @@ function Browse.results(text)
   return list, loading
 end
 
--- A recipe picked: its link goes into the order form.
-function Browse.pick(e)
+-- A recipe picked: its link goes into the form, to order it ("order", a click on the row)
+-- or to offer it ("offer", the row's Offer button).
+function Browse.pick(e, mode)
+  mode = mode or "order"
   if e.spellID then
     local link = ns.spellLink(e.spellID)
-    if link and ns.UI then ns.UI.useCraft(link) end
+    if link and ns.UI then ns.UI.useCraft(link, mode) end
     if frame then frame:Hide() end
     return
   end
   ns.loadItem(e.itemID, function()
     local link = ns.itemLink(e.itemID)
-    if link and ns.UI then ns.UI.useCraft(link) end
+    if link and ns.UI then ns.UI.useCraft(link, mode) end
   end)
   if frame then frame:Hide() end
 end
@@ -168,13 +171,25 @@ local function getRow(i)
   r.mine:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", -12, 7)
   r.mine:SetWidth(RIGHT_W)
 
-  -- name on top, profession and kind below, both stopping before the right column
+  -- a recipe this character knows can be offered
+  r.offer = Th.button(r, OFFER_W, nil, "secondary")
+  r.offer:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + 20), 0)
+  r.offer:SetScript("OnClick", function(self) if self:GetParent().entry then Browse.pick(self:GetParent().entry, "offer") end end)
+  r.offer:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(T("CAT_OFFER"))
+    GameTooltip:AddLine(T("CAT_OFFER_TT"), 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  r.offer:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+  -- name on top, profession and kind below, both stopping before the button
   r.name = Th.text(r, Th.F.text)
   r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 10, 0)
-  r.name:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + 20), 0)
+  r.name:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + OFFER_W + 28), 0)
   r.kind = Th.text(r, Th.F.muted)
   r.kind:SetPoint("BOTTOMLEFT", r.icon, "BOTTOMRIGHT", 10, 1)
-  r.kind:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + 20), 0)
+  r.kind:SetPoint("RIGHT", r, "RIGHT", -(RIGHT_W + OFFER_W + 28), 0)
 
   r:SetScript("OnClick", function(self) if self.entry then Browse.pick(self.entry) end end)
   r:SetScript("OnEnter", showTooltip)
@@ -204,7 +219,10 @@ local function setRow(r, e)
   else
     r.who:SetText(Th.ink("|cff888888" .. T("CAT_NO_CRAFTER") .. "|r"))
   end
-  r.mine:SetText(ns.Recipes.canCraft(e.itemID, e.spellID) and Th.ink("|cffffd100" .. T("CAN_CRAFT") .. "|r") or "")
+  local can = ns.Recipes.canCraft(e.itemID, e.spellID)
+  r.mine:SetText(can and Th.ink("|cffffd100" .. T("CAN_CRAFT") .. "|r") or "")
+  r.offer:SetText(T("CAT_OFFER"))
+  r.offer:SetShown(can == true)
   r:Show()
 end
 

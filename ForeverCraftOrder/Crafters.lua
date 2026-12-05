@@ -93,7 +93,24 @@ ns.Comm.register("W", function(sender, f)
     if k then c.keys[k] = true end
   end
   if ns.Browse then ns.Browse.refreshSoon() end
+  ns.refresh() -- the offers this list backs
 end)
+
+-- "L": a player asks for our recipe list alone (to check an offer of ours).
+local lastListReply = {}
+ns.Comm.register("L", function(sender)
+  if lastListReply[sender] and GetTime() - lastListReply[sender] < 120 then return end
+  lastListReply[sender] = GetTime()
+  Crafters.sendTo(sender)
+end)
+
+-- Whether this player is known to make it: true, false, or nil (no list from them yet).
+function Crafters.knows(name, itemID, spellID)
+  local c = ns.db and crafters()[name]
+  if not c or ns.now() - (c.at or 0) > KEEP then return nil end
+  local k = ns.Recipes.key(itemID, spellID)
+  return k ~= nil and c.keys[k] == true
+end
 
 -- Names of the players known to make it: others first (newest first), then our own
 -- other characters. canCraft says it for the current one.

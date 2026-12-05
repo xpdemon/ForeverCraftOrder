@@ -5,7 +5,7 @@
 
 local ADDON_DIR = (arg and arg[1]) or "ForeverCraftOrder"
 local FILES = { "Core.lua", "Locales.lua", "Comm.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua",
-                "Catalog.lua", "Crafters.lua" }
+                "Catalog.lua", "Crafters.lua", "Offers.lua" }
 local UI_FILES = { "Theme.lua", "UI.lua", "Browse.lua", "Options.lua", "Minimap.lua" }
 
 -- ---------------------------------------------------------------------------
@@ -231,6 +231,11 @@ local function newClient(name, opts)
       return r.item and itemLink(r.item) or nil
     end
     env.GetTradeSkillLine = function() return opts.profession or "Forge", 75, 150 end
+    -- seconds before a recipe can be made again (transmutes), nil when ready
+    env.GetTradeSkillCooldown = function(i)
+      local r = visible()[i]
+      return r and r.cd
+    end
     -- the game sends an update event at once: the addon must not read again in a loop
     env.ExpandTradeSkillSubClass = function(i)
       c.expandCalls = c.expandCalls + 1
@@ -1202,6 +1207,81 @@ do
   ui.online = false
 end
 
+section("Offres de services : un artisan propose une recette")
+do
+  local alchi = newClient("Alchi", { ui = true, profession = "Alchimie", classicRecipes = {
+    { name = "Transmutations", kind = "header" },
+    { name = "Transmutation : Arcanite", kind = "optimal", item = 12360, cd = 7200 },
+    { name = "Potion", kind = "easy", item = 118 },
+  } })
+  fire(alchi, "TRADE_SKILL_SHOW"); advance(1)
+  local A = alchi.ns.Offers
+  local left = alchi.ns.Recipes.cooldownLeft(12360)
+  check(left > 7000 and left <= 7200 and alchi.ns.Recipes.cooldownLeft(118) == 0, "le temps de recharge de la transmutation est lu")
+
+  local buyer = newClient("Acheteur", { ui = true })
+  local o, err = A.create(2000, itemLink(2000), 5, 1)
+  check(not o and err and err:find("connais pas", 1, true), "une recette inconnue ne peut pas être proposée")
+  o = A.create(12360, itemLink(12360), 5, 1)
+  advance(0.1)
+  local box = alchi.box or ""
+  check(o and o.status == "draft" and box:find("<FCO+", 1, true) and box:find("5 po", 1, true)
+    and box:find("compos à apporter", 1, true) and box:find("dispo dans 2 h", 1, true), "la ligne d'offre : " .. box)
+  local ordersBefore = #buyer.ns.Orders.board()
+  pressEnter(alchi)
+  check(o.status == "open" and lastLog(alchi):find("Offre publiée", 1, true), "l'offre passe en ligne quand la ligne revient")
+  local s = buyer.ns.Offers.board()[1]
+  check(s and s.owner == alchi.full and s.itemID == 12360 and s.price == 5 and s.mats == 1, "l'acheteur voit l'offre")
+  check(s and math.abs(buyer.ns.Offers.waitLeft(s) - 7200) <= 60, "et quand elle sera dispo (dans 2 h)")
+  check(#buyer.ns.Orders.board() == ordersBefore, "une offre n'est pas lue comme une commande")
+  check(#buyer.ns.Offers.board(function(x) return buyer.ns.Offers.waitLeft(x) <= 0 end) == 0, "filtre « dispo maintenant »")
+
+  -- no spam: the same offer waits 10 minutes before it can be posted again
+  A.republish(o.id)
+  advance(0.1)
+  check(alchi.box == nil and lastLog(alchi):find("Attends", 1, true), "republier tout de suite est refusé")
+  local o2, err2 = A.create(12360, itemLink(12360), 7, 1)
+  check(not o2 and err2 and err2:find("il y a peu", 1, true), "la reproposer tout de suite aussi")
+
+  -- the buyer has a recipe list of Alchi without the transmute: the offer is hidden, and a
+  -- fresh list is asked when the offer comes again; it backs the offer
+  buyer.ns.db.crafters = buyer.ns.db.crafters or {}
+  buyer.ns.db.crafters[alchi.full] = { at = W.server, keys = { [118] = true } }
+  check(#buyer.ns.Offers.board() == 0, "une offre que la liste de recettes ne confirme pas est masquée")
+  advance(660)
+  A.republish(o.id)
+  advance(0.1); pressEnter(alchi)
+  advance(10)
+  s = buyer.ns.Offers.board()[1]
+  check(s and buyer.ns.Offers.verified(s) == true, "liste à jour demandée à l'artisan : recette vérifiée")
+
+  -- windows build with offers in them
+  local ok1, e1 = pcall(buyer.ns.UI.show, "offers")
+  alchi.ns.UI.setMode("offer")
+  local ok2, e2 = pcall(alchi.ns.UI.show, "mine")
+  alchi.ns.UI.useCraft(itemLink(12360), "offer")
+  check(ok1 and ok2 and alchi.ns.UI.formMode() == "offer", "onglet Offres et formulaire d'offre" .. (ok1 and "" or (" : " .. tostring(e1))) .. (ok2 and "" or (" : " .. tostring(e2))))
+  local ok3, e3 = pcall(alchi.ns.Browse.show)
+  check(ok3, "catalogue avec le bouton Proposer" .. (ok3 and "" or (" : " .. tostring(e3))))
+
+  -- relayed by the sync to a player who was not there
+  local p, at = A.unpack(A.pack({ id = "ab12", itemID = 12360, price = 50, mats = 2, provided = 3, postedAt = W.server - 100,
+    readyAt = W.server + 3600, owner = "Autre-Realm" }, W.server), W.server)
+  check(p and p.itemID == 12360 and p.price == 50 and p.mats == 2 and p.provided == 3 and math.abs(at - (W.server - 100)) <= 1
+    and math.abs(p.readyAt - (W.server + 3600)) <= 1, "compact : une offre fait l'aller-retour")
+  local late = newClient("Tardif", { db = { peers = { [buyer.full] = W.server } } })
+  advance(25)
+  s = late.ns.Offers.board()[1]
+  check(s and s.owner == alchi.full and s.via == "sync" and s.price == 5 and math.abs(late.ns.Offers.waitLeft(s) - buyer.ns.Offers.waitLeft(buyer.ns.Offers.board()[1])) <= 2,
+    "synchro : l'offre arrive avec son temps de recharge")
+
+  -- gone after an hour without a new post
+  advance(3700)
+  buyer.ns.Offers.cleanup()
+  check(#buyer.ns.Offers.board() == 0, "une offre non republiée disparaît après une heure")
+  for _, c in ipairs({ alchi, buyer, late }) do c.online = false end
+end
+
 section("Toutes les clés existent dans les deux langues")
 do
   local L = alice.ns._LOCALES
@@ -1211,7 +1291,7 @@ do
   check(#missing == 0, "aucune clé manquante " .. table.concat(missing, " "))
   -- every T("KEY") used in the code exists
   local used = {}
-  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "Theme.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua" }) do
+  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "Theme.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua", "Offers.lua" }) do
     local fh = assert(io.open(ADDON_DIR .. "/" .. file))
     local src = fh:read("*a"); fh:close()
     for key in src:gmatch("T%(\"([%w_]+)\"[,%)]") do used[key] = file end -- not "TAB_" .. t

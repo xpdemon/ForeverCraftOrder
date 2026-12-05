@@ -20,6 +20,7 @@ local DEFAULTS = {
   expireMinutes = 60,       -- an order nobody re-posted is hidden from others after this
   hideChatLines = false,    -- hide other players' order lines from the chat windows
   onlyCraftable = false,    -- board shows only what this character can craft
+  onlyReady = false,        -- offers list shows only what can be made now
   sound = true,
   minimapHide = false,      -- the minimap button is shown
   minimapAngle = 200,       -- its place around the minimap, in degrees

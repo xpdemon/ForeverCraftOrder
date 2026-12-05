@@ -28,7 +28,7 @@ local function modernScan()
   local prof
   local base = T.GetBaseProfessionInfo and T.GetBaseProfessionInfo()
   if type(base) == "table" then prof = base.professionName end
-  local found, n = {}, 0
+  local found, n, cds = {}, 0, {}
   for _, rid in ipairs(T.GetAllRecipeIDs() or {}) do
     local info = T.GetRecipeInfo(rid)
     if info and info.learned then
@@ -41,9 +41,13 @@ local function modernScan()
       end
       local k = out or (info.isEnchantingRecipe and Recipes.key(nil, rid)) or nil
       if k and not found[k] then found[k], n = true, n + 1 end
+      if k and T.GetRecipeCooldown then
+        local ok, cd = pcall(T.GetRecipeCooldown, rid)
+        if ok and type(cd) == "number" and cd > 0 then cds[k] = cd end
+      end
     end
   end
-  return prof, found, n
+  return prof, found, n, cds
 end
 
 local function count()
@@ -89,7 +93,7 @@ local function classicScan()
     readFully[prof] = true
     closed = openAll()
   end
-  local found, n = {}, 0
+  local found, n, cds = {}, 0, {}
   for i = 1, count() do
     local _, kind = GetTradeSkillInfo(i)
     if not isHeader(kind) then
@@ -98,10 +102,15 @@ local function classicScan()
       local spell = link and not id and tonumber(link:match("|Henchant:(%d+)") or link:match("|Hspell:(%d+)"))
       local k = Recipes.key(id, spell)
       if k and not found[k] then found[k], n = true, n + 1 end
+      -- seconds before it can be made again (transmutes...), nil when ready
+      if k and GetTradeSkillCooldown then
+        local ok, cd = pcall(GetTradeSkillCooldown, i)
+        if ok and type(cd) == "number" and not ns.isSecret(cd) and cd > 0 then cds[k] = cd end
+      end
     end
   end
   closeAgain(closed)
-  return prof, found, n
+  return prof, found, n, cds
 end
 
 -- Forever's profession window is the classic one, while the client still has the modern
@@ -110,10 +119,10 @@ end
 -- filter in the window hides some, and a recipe is never unlearned).
 function Recipes.scan()
   if not ns.char then return end
-  local prof, found, n = modernScan()
+  local prof, found, n, cds = modernScan()
   local how = "moderne"
   if not found or n == 0 then
-    prof, found, n = classicScan()
+    prof, found, n, cds = classicScan()
     how = "classique"
   end
   ns.debug("scan", how, tostring(ns.str(prof)), tostring(n))
@@ -122,6 +131,13 @@ function Recipes.scan()
   local had = ns.char.craftable[prof]
   local set, total = had or {}, 0
   for itemID in pairs(found) do set[itemID] = true end
+  -- cooldowns, as server times: each recipe read now is either waiting or ready
+  ns.char.cooldowns = ns.char.cooldowns or {}
+  local now = ns.now()
+  for k in pairs(found) do
+    local cd = cds and cds[k]
+    ns.char.cooldowns[k] = cd and (now + math.floor(cd)) or nil
+  end
   for _ in pairs(set) do total = total + 1 end
   ns.char.craftable[prof] = set
   if not had then ns.say(ns.T("RECIPES_SAVED", prof, total)) end
@@ -139,6 +155,20 @@ function Recipes.canCraft(itemID, spellID)
     if set[k] then return true end
   end
   return false
+end
+
+-- Seconds before this character can make it again (0: ready, or no cooldown seen).
+-- Known from the last read of the profession window.
+function Recipes.cooldownLeft(itemID, spellID)
+  local cds = ns.char and ns.char.cooldowns
+  local at = cds and cds[Recipes.key(itemID, spellID)]
+  if not at then return 0 end
+  local left = at - ns.now()
+  if left <= 0 then
+    cds[Recipes.key(itemID, spellID)] = nil
+    return 0
+  end
+  return left
 end
 
 function Recipes.professions()

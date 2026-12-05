@@ -75,9 +75,10 @@ local function newId()
       local n = math.random(1, #ID_CHARS)
       s = s .. ID_CHARS:sub(n, n)
     end
-    if not own()[s] then return s end
+    if not own()[s] and not (ns.char.offers and ns.char.offers[s]) then return s end
   end
 end
+Orders.newId = newId
 
 function Orders.ownList()
   local list = {}
@@ -354,7 +355,7 @@ end)
 -- newcomer who knows a single peer soon knows several. The orders go in the slow lane:
 -- the answering player's own messages (accept, confirm) are not held up behind them.
 
-local SYNC_FORMAT = 2         -- "S:2": the asker reads packed answers
+local SYNC_FORMAT = 3         -- "S:2": the asker reads packed orders; "S:3": and offers (V)
 local SYNC_ALL = 300          -- orders sent back to one packed sync request, at most
 local BATCH_MAX = 230         -- characters of a packed message (the version is added after)
 
@@ -410,29 +411,39 @@ function Orders.unpack(s, now)
 end
 
 -- "B:<owner>:<order>,<order>:<owner>:<order>..." each owner once per message.
-function Orders.batches(list, now)
+-- cmd and pack: another kind of entry (the offers: "V", Offers.pack).
+function Orders.batches(list, now, cmd, pack)
+  cmd, pack = cmd or "B", pack or Orders.pack
   local owners, byOwner = {}, {}
   for _, o in ipairs(list) do
     if not byOwner[o.owner] then
       byOwner[o.owner] = {}
       owners[#owners + 1] = o.owner
     end
-    table.insert(byOwner[o.owner], Orders.pack(o, now))
+    table.insert(byOwner[o.owner], pack(o, now))
   end
-  local out, msg, cur = {}, "B", nil
+  local out, msg, cur = {}, cmd, nil
   for _, owner in ipairs(owners) do
     for _, p in ipairs(byOwner[owner]) do
       local add = cur == owner and ("," .. p) or (":" .. owner .. ":" .. p)
-      if #msg + #add > BATCH_MAX and msg ~= "B" then
+      if #msg + #add > BATCH_MAX and msg ~= cmd then
         out[#out + 1] = msg
-        msg = "B"
+        msg = cmd
         add = ":" .. owner .. ":" .. p
       end
       msg, cur = msg .. add, owner
     end
   end
-  if msg ~= "B" then out[#out + 1] = msg end
+  if msg ~= cmd then out[#out + 1] = msg end
   return out
+end
+
+-- Calls fn(owner, entry) for each entry of a batch message's fields.
+function Orders.eachBatched(f, fn)
+  for i = 2, #f - 1, 2 do
+    local owner = ns.normName(f[i])
+    for part in (f[i + 1] or ""):gmatch("[^,]+") do fn(owner, part) end
+  end
 end
 
 ns.Comm.register("S", function(sender, f)
@@ -440,10 +451,12 @@ ns.Comm.register("S", function(sender, f)
   lastSyncReply[sender] = GetTime()
   local gossip = Orders.gossip(sender)
   if gossip then ns.Comm.send(sender, gossip) end -- first: the asker may ask them while we send
-  if (tonumber(f[2] or "") or 0) >= SYNC_FORMAT then
+  local format = tonumber(f[2] or "") or 0
+  if format >= 2 then
     for _, msg in ipairs(Orders.batches(Orders.shareable(sender, SYNC_ALL), ns.now())) do
       ns.Comm.send(sender, msg, nil, true)
     end
+    if format >= 3 and ns.Offers then ns.Offers.sendTo(sender) end
   else
     for _, o in ipairs(Orders.shareable(sender, SYNC_SHARE)) do
       local what = o.spellID and ("e" .. o.spellID) or tostring(o.itemID)
@@ -474,6 +487,7 @@ end
 local function validName(n)
   return type(n) == "string" and #n >= 2 and #n <= 48 and not n:find("[%c|<>,]")
 end
+Orders.validName = validName
 
 -- Only from a peer our sync asked, once: nobody else can fill our list.
 ns.Comm.register("U", function(sender, f)
@@ -541,13 +555,10 @@ end)
 -- packed orders (answer to "S:2")
 ns.Comm.register("B", function(sender, f)
   local now, any = ns.now(), false
-  for i = 2, #f - 1, 2 do
-    local owner = ns.normName(f[i])
-    for part in (f[i + 1] or ""):gmatch("[^,]+") do
-      local p, postedAt = Orders.unpack(part, now)
-      if p and relayed(owner, p, postedAt, true) then any = true end
-    end
-  end
+  Orders.eachBatched(f, function(owner, part)
+    local p, postedAt = Orders.unpack(part, now)
+    if p and relayed(owner, p, postedAt, true) then any = true end
+  end)
   if any then ns.refresh() end
 end)
 

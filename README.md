@@ -49,6 +49,21 @@ chaque recette, les artisans connus qui savent la faire (et tes autres personnag
 semaines sans nouvelles. Ces envois passent après tous les autres messages : ils ne retardent jamais
 une acceptation.
 
+**Offres de services** : l'inverse d'une commande. Un artisan propose une recette qu'il connaît (bouton
+« Proposer » du catalogue, ou « Je propose mes services » dans l'onglet « Mes annonces ») avec un prix et
+qui apporte les compos, par exemple une transmutation d'arcanite à 5 po, compos à apporter. Elle se
+publie comme une commande (Entrée dans le chat), avec son propre code `<FCO+...>`.
+- Seules les recettes connues de ce personnage peuvent être proposées (lues dans sa fenêtre de métier).
+- Le temps de recharge (transmutations...) est lu dans la fenêtre de métier et part avec l'offre :
+  l'acheteur voit « dispo maintenant » ou « dispo dans 14 h ».
+- Une même offre ne peut être republiée que toutes les 10 minutes (pas de spam dans le canal), et
+  5 offres au maximum par personnage.
+- L'onglet « Offres » liste celles des autres, avec un filtre « dispo maintenant » et un bouton
+  Chuchoter. Si l'addon a la liste de recettes de l'artisan, l'offre est marquée « recette vérifiée » ;
+  si cette liste ne contient pas la recette, l'offre est masquée et une liste à jour est demandée à
+  l'artisan (il vient peut-être de l'apprendre).
+- Les offres passent aussi par la synchro. Les versions jusqu'à 0.6 les ignorent.
+
 **Mises à jour** : chaque message de l'addon porte sa version. Si un autre joueur a une version plus
 récente, l'addon le dit une fois par session (et aux connexions suivantes jusqu'à la mise à jour).
 
