@@ -39,6 +39,7 @@ local ACCEPTED_KEEP = 2 * 86400
 local VERIFY_EVERY = 60       -- seconds between two passes over the board
 local VERIFY_AGAIN = 120      -- an order checked less than this ago is not asked again
 local VERIFY_MAX = 10         -- questions per pass
+local HONOR_WAIT = 10         -- seconds to wait for the owner's answer to "delivered"
 
 local pendingAccept = {}      -- [key] = token of the running timer
 local lastSyncReply = {}
@@ -248,6 +249,26 @@ function Orders.release(k)
   ns.refresh()
 end
 
+-- The crafter delivered (the trade is done): the owner's order ends, and our job.
+-- The owner's addon answers F (closed). If the game says the owner is offline first, the
+-- job comes back: nobody was told. No answer at all (an addon from before 0.10): closed.
+local honoring = {}   -- [key] = the job, until the owner's answer
+
+function Orders.honor(k)
+  local s = seen()[k]
+  if not s or s.state ~= "accepted" then return end
+  ns.Comm.send(s.owner, "H:" .. s.id)
+  seen()[k] = nil
+  honoring[k] = s
+  C_Timer.After(HONOR_WAIT, function()
+    if honoring[k] ~= s then return end
+    honoring[k] = nil
+    jobClosed(s.owner, s.id)
+  end)
+  ns.say(ns.T("HONORED", s.link or "?", ns.shortName(s.owner)))
+  ns.refresh()
+end
+
 -- ---------------------------------------------------------------------------
 -- Owner side of the protocol
 
@@ -260,6 +281,16 @@ ns.Comm.register("A", function(sender, f)
   o.status, o.taker, o.takenAt = "taken", sender, ns.now()
   ns.Comm.send(sender, "K:" .. id)
   ns.notify(ns.T("ACCEPTED_BY", ns.shortName(sender), o.link or "?"), true)
+  ns.refresh()
+end)
+
+-- The crafter says it is done: delivered, the order is over.
+ns.Comm.register("H", function(sender, f)
+  local o = own()[f[2] or ""]
+  if not o or o.status ~= "taken" or o.taker ~= sender then return end
+  own()[o.id] = nil
+  ns.Comm.send(sender, "F:" .. o.id)
+  ns.notify(ns.T("HONORED_BY", ns.shortName(sender), o.link or "?"), true)
   ns.refresh()
 end)
 
@@ -346,7 +377,15 @@ end
 local function closedByOwner(sender, f, textKey)
   local k = key(sender, f[2] or "")
   local s = seen()[k]
-  if not s then return end
+  if not s then
+    local h = honoring[k]
+    if h and textKey == "COMPLETED_BY" then
+      -- the owner's answer to our "delivered"
+      honoring[k] = nil
+      jobClosed(sender, h.id)
+    end
+    return
+  end
   seen()[k] = nil
   if s.state == "accepted" then
     jobClosed(sender, s.id)
@@ -360,6 +399,13 @@ ns.Comm.register("F", function(sender, f) closedByOwner(sender, f, "COMPLETED_BY
 
 -- An owner we whispered is offline: their open orders leave the board until they post again.
 ns.Comm.onOffline(function(name)
+  for k, s in pairs(honoring) do
+    if s.owner == name then
+      honoring[k] = nil
+      seen()[k] = s
+      ns.say(ns.T("HONOR_OFFLINE", ns.shortName(name)))
+    end
+  end
   for k, s in pairs(seen()) do
     if s.owner == name then
       if s.state == "pending" then

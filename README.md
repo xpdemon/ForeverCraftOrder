@@ -40,6 +40,11 @@ liste des composants avec les quantités et qui apporte quoi. Un objet qui se fa
 du minerai ou transmutation du fer) n'a pas de liste : la commande nomme l'objet, pas la recette, donc on
 garde les trois choix.
 
+**Mes travaux** : un clic sur une commande ouvre ta fenêtre de métier sur sa recette, avec la quantité
+à faire (si la fenêtre est fermée, le clic la lance ; en combat, l'addon ne peut pas). Une fois l'échange
+fait, **Honorée** prévient le client : sa commande se ferme chez lui comme chez toi. S'il n'est pas
+connecté, la commande reste dans tes travaux.
+
 **Enchantements** : une commande peut demander un enchantement au lieu d'un objet (catalogue, shift-clic
 sur un lien d'enchantement, ou `enchant:ID`). L'artisan voit « Tu sais le faire » s'il le connaît.
 
@@ -144,6 +149,8 @@ Il faut **deux personnages sur deux comptes** (ou un ami), les deux avec l'addon
 4. **Artisan** : la commande apparaît dans « Commandes » avec « Tu sais le faire » + un son. **Accepter**.
    → l'artisan la voit dans « Mes travaux », le client reçoit une alerte « X accepte ta commande ».
 5. Tester **Chuchoter**, **Inviter**, puis **Terminée** côté client → l'artisan est prévenu, la ligne disparaît.
+   Ou, côté artisan : clic sur la commande dans « Mes travaux » (fenêtre de métier ouverte sur la recette),
+   puis **Honorée** → le client est prévenu, la commande se ferme des deux côtés.
 6. Refaire la publication avec « Publier dans : canal ForeverCraftOrders », puis en anglais (options).
 7. Variantes : Abandonner (artisan), Annuler (client), un 3e joueur qui accepte une commande déjà prise,
    `/reload` puis `/fco sync`, le client se déconnecte pendant que l'artisan regarde la liste.

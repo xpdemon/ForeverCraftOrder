@@ -57,6 +57,14 @@ end
 
 local function isHeader(kind) return kind == "header" or kind == "subheader" end
 
+-- What the recipe on line i of the classic window makes (see Recipes.key), or nil.
+local function keyAt(i)
+  local link = ns.str(GetTradeSkillItemLink(i))
+  local id = link and tonumber(link:match("|Hitem:(%d+)") or link:match("^item:(%d+)"))
+  local spell = link and not id and tonumber(link:match("|Henchant:(%d+)") or link:match("|Hspell:(%d+)"))
+  return Recipes.key(id, spell)
+end
+
 -- A collapsed category hides its recipes from the classic API: once per window opening,
 -- every category is opened for the read, then the ones the player had closed are closed
 -- again (from the bottom up, so the indexes above do not move).
@@ -97,10 +105,7 @@ local function classicScan()
   for i = 1, count() do
     local _, kind = GetTradeSkillInfo(i)
     if not isHeader(kind) then
-      local link = ns.str(GetTradeSkillItemLink(i))
-      local id = link and tonumber(link:match("|Hitem:(%d+)") or link:match("^item:(%d+)"))
-      local spell = link and not id and tonumber(link:match("|Henchant:(%d+)") or link:match("|Hspell:(%d+)"))
-      local k = Recipes.key(id, spell)
+      local k = keyAt(i)
       if k and not found[k] then found[k], n = true, n + 1 end
       -- seconds before it can be made again (transmutes...), nil when ready
       if k and GetTradeSkillCooldown then
@@ -186,6 +191,7 @@ local function schedule()
     scheduled = false
     local ok, err = pcall(Recipes.scan)
     if not ok then ns.debug("scan", err) end
+    Recipes.showWanted()
   end)
 end
 
@@ -196,3 +202,121 @@ end)
 ns.on("TRADE_SKILL_UPDATE", schedule)       -- classic window (Forever)
 ns.on("TRADE_SKILL_LIST_UPDATE", schedule)  -- modern window
 ns.on("TRADE_SKILL_DATA_SOURCE_CHANGED", schedule)
+
+-- ---------------------------------------------------------------------------
+-- A job to make: the profession window opened on its recipe.
+-- An addon may not cast a spell itself: when the window is closed (or on another
+-- profession), the click on the job casts the profession's spell through a secure button
+-- (UI.lua) and the recipe is chosen once the window is there.
+
+local SHOW_WAIT = 6     -- seconds the recipe waits for its window
+local MINING, SMELTING = 2575, 2656
+local wanted            -- { key, qty, at }: the recipe to choose when the window comes
+
+local function spellName(id)
+  if C_Spell and C_Spell.GetSpellInfo then
+    local ok, info = pcall(C_Spell.GetSpellInfo, id)
+    if ok and type(info) == "table" then return ns.str(info.name) end
+  end
+  if GetSpellInfo then
+    local ok, name = pcall(GetSpellInfo, id)
+    if ok then return ns.str(name) end
+  end
+  return nil
+end
+
+-- The profession (as its window names it) that makes this, or nil.
+function Recipes.professionOf(itemID, spellID)
+  local k = Recipes.key(itemID, spellID)
+  if k == nil then return nil end
+  local list = Recipes.professions()
+  for _, prof in ipairs(list) do
+    if ns.char.craftable[prof][k] then return prof end
+  end
+  return nil
+end
+
+-- The spell that opens that profession's window: its own name (Forge...), but Mining's
+-- window opens with Smelting.
+function Recipes.openSpell(prof)
+  if prof and prof == spellName(MINING) then return spellName(SMELTING) or prof end
+  return prof
+end
+
+local function windowOn(prof)
+  local f = TradeSkillFrame
+  if not (f and f.IsShown and f:IsShown()) then return false end
+  local line = GetTradeSkillLine and ns.str(GetTradeSkillLine())
+  return line ~= nil and line == prof
+end
+
+local function indexOf(k)
+  for i = 1, count() do
+    local _, kind = GetTradeSkillInfo(i)
+    if not isHeader(kind) and keyAt(i) == k then return i end
+  end
+  return nil
+end
+
+-- Chooses the recipe in the open window, the count to make too. false if not in the list.
+function Recipes.select(k, qty)
+  if not (GetNumTradeSkills and GetTradeSkillInfo and GetTradeSkillItemLink) then return false end
+  local i = indexOf(k)
+  if not i and count() > 0 and ExpandTradeSkillSubClass then
+    -- in a closed category: every category opens
+    quietUntil = GetTime() + 1
+    pcall(ExpandTradeSkillSubClass, 0)
+    i = indexOf(k)
+  end
+  if not i then return false end
+  -- its line in view, near the top of the list
+  local sf = TradeSkillListScrollFrame
+  if sf and FauxScrollFrame_SetOffset then
+    local shown = tonumber(TRADE_SKILLS_DISPLAYED) or 8
+    local offset = math.max(0, math.min(i - 2, count() - shown))
+    pcall(FauxScrollFrame_SetOffset, sf, offset)
+    local bar = sf.ScrollBar or (sf.GetName and sf:GetName() and _G[sf:GetName() .. "ScrollBar"])
+    if bar and bar.SetValue then pcall(bar.SetValue, bar, offset * (tonumber(TRADE_SKILL_HEIGHT) or 16)) end
+  end
+  if type(TradeSkillFrame_SetSelection) == "function" then pcall(TradeSkillFrame_SetSelection, i)
+  elseif SelectTradeSkill then pcall(SelectTradeSkill, i) end
+  if type(TradeSkillFrame_Update) == "function" then pcall(TradeSkillFrame_Update) end
+  local box = TradeSkillInputBox
+  if qty and qty > 1 and box and box.SetNumber then pcall(box.SetNumber, box, qty) end
+  return true
+end
+
+-- A click on a job. Returns the spell the click must cast to open the window, or nil when
+-- there is nothing to cast (the recipe is chosen now, or we cannot make it: said in chat).
+function Recipes.showRecipe(itemID, spellID, qty)
+  local prof = Recipes.professionOf(itemID, spellID)
+  if not prof then
+    wanted = nil
+    ns.say(ns.T("CRAFT_UNKNOWN"))
+    return nil
+  end
+  local k = Recipes.key(itemID, spellID)
+  if windowOn(prof) then
+    wanted = nil
+    if not Recipes.select(k, qty) then ns.say(ns.T("CRAFT_HIDDEN", prof)) end
+    return nil
+  end
+  wanted = { key = k, qty = qty, prof = prof, at = GetTime() }
+  return Recipes.openSpell(prof)
+end
+
+-- After each read of the window: the recipe a click asked for, once its window is there.
+function Recipes.showWanted()
+  local w = wanted
+  if not w then return end
+  if GetTime() - w.at > SHOW_WAIT then wanted = nil; return end
+  if not windowOn(w.prof) or count() == 0 then return end -- not there, or its list not loaded yet
+  wanted = nil
+  if not Recipes.select(w.key, w.qty) then ns.say(ns.T("CRAFT_HIDDEN", w.prof)) end
+end
+
+-- The click came without its spell (in combat): say how to get there.
+function Recipes.cannotOpen(itemID, spellID)
+  wanted = nil
+  ns.say(ns.T("CRAFT_COMBAT", Recipes.professionOf(itemID, spellID) or "?"))
+end

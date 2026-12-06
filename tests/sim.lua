@@ -239,6 +239,15 @@ local function newClient(name, opts)
     function f:SetShown(v) self.shown = v and true or false end
     function f:SetPoint(_, _, _, x, y) self.x, self.y = x, y end
     function f:CreateTexture() return permissive() end
+    -- secure buttons keep their attributes; every frame has a place on screen
+    function f:SetAttribute(k, v) self.attrs = rawget(self, "attrs") or {}; self.attrs[k] = v end
+    function f:GetScript(k) return self.scripts[k] end
+    function f:GetLeft() return 10 end
+    function f:GetRight() return 600 end
+    function f:GetTop() return 400 end
+    function f:GetBottom() return 352 end
+    function f:GetEffectiveScale() return 1 end
+    function f:GetFrameLevel() return 5 end
     function f:CreateFontString() return permissive() end
     c.frames[#c.frames + 1] = f
     return setmetatable(f, { __index = function() return function() end end })
@@ -288,9 +297,19 @@ local function newClient(name, opts)
       visible()[i].collapsed = true
       fire(c, "TRADE_SKILL_UPDATE")
     end
+    -- the window itself: open or not, the recipe chosen in it, the count to make
+    env.TradeSkillFrame = { shown = false, IsShown = function(self) return self.shown end }
+    env.TradeSkillFrame_SetSelection = function(i) c.selected = visible()[i] end
+    env.TradeSkillFrame_Update = function() end
+    env.TradeSkillInputBox = { SetNumber = function(_, n) c.makeCount = n end }
+    env.GetSpellInfo = function(id) return ({ [2575] = "Minage", [2656] = "Fondre" })[id] end
   end
-  env.CreateFrame = function() return permissive() end
-  env.UIParent, env.UISpecialFrames, env.GameTooltip = {}, {}, permissive()
+  env.CreateFrame = function(_, _, _, template)
+    local f = permissive()
+    f.template = template
+    return f
+  end
+  env.UIParent, env.UISpecialFrames, env.GameTooltip = permissive(), {}, permissive()
   env.hooksecurefunc = function() end
   -- a round minimap 140 px wide, centred at (500, 400); the cursor is moved by the tests
   env.Minimap = setmetatable({
@@ -445,6 +464,115 @@ do
   advance(0.5)
   check(alice.ns.Orders.activeOwnCount() == 0, "Alice la marque terminée")
   check(#bob.ns.Orders.jobs() == 0 and lastLog(bob):find("terminée", 1, true), "Bob est prévenu, la commande disparaît")
+end
+
+section("Travaux : l'artisan marque la commande honorée")
+do
+  local cli = newClient("Cliente")
+  local art = newClient("Artisan", { recipes = { 2000, 2001 } })
+  local intrus = newClient("Intrus")
+  fire(art, "TRADE_SKILL_SHOW"); advance(1)
+  local function post(itemID)
+    local o = cli.ns.Orders.create(itemID, itemLink(itemID), 1, 0, 3)
+    advance(0.1); pressEnter(cli)
+    local k = cli.full .. "#" .. o.id
+    art.ns.Orders.accept(k)
+    advance(0.5)
+    return o, k
+  end
+  local o, k = post(2000)
+  check(o.status == "taken" and #art.ns.Orders.jobs() == 1, "l'artisan a la commande dans ses travaux")
+  art.ns.Orders.honor(k)
+  advance(0.5)
+  check(#art.ns.Orders.jobs() == 0 and lastLog(art):find("honorée", 1, true), "artisan : honorée, le travail disparaît")
+  check(cli.ns.Orders.own()[o.id] == nil and lastLog(cli):find("a honoré ta commande", 1, true),
+    "client : sa commande est close, il est prévenu")
+  -- the owner went offline before the click: nobody told, the job comes back
+  local o2, k2 = post(2001)
+  cli.online = false
+  art.ns.Orders.honor(k2)
+  advance(1)
+  check(#art.ns.Orders.jobs() == 1 and lastLog(art):find("pas connecté", 1, true), "client hors ligne : le travail revient")
+  cli.online = true
+  art.ns.Orders.honor(k2)
+  advance(11)
+  check(#art.ns.Orders.jobs() == 0 and cli.ns.Orders.own()[o2.id] == nil, "de retour en ligne : honorée")
+  -- only the crafter who has it may close it
+  local o3 = post(2000)
+  intrus.ns.Comm.send(cli.full, "H:" .. o3.id)
+  advance(0.5)
+  check(o3.status == "taken" and o3.taker == art.full, "un autre joueur ne peut pas la clore")
+  for _, c in ipairs({ cli, art, intrus }) do c.online = false end
+end
+
+section("Travaux : un clic ouvre la recette dans la fenêtre de métier")
+do
+  local recipes = {
+    { name = "Matériaux", kind = "header" },
+    { name = "Barre de bronze", kind = "easy", item = 2841 },
+    { name = "Armes", kind = "header" },
+    { name = "Hache", kind = "optimal", item = 2847 },
+  }
+  local smith = newClient("Forgeron", { ui = true, classicRecipes = recipes })
+  local R = smith.ns.Recipes
+  check(R.showRecipe(2847, nil, 1) == nil and lastLog(smith):find("ne connais pas", 1, true),
+    "métier jamais lu : rien à lancer, il est dit pourquoi")
+  smith.env.TradeSkillFrame.shown = true
+  fire(smith, "TRADE_SKILL_SHOW"); advance(1)
+  smith.env.TradeSkillFrame.shown = false
+  recipes[3].collapsed = true
+  check(R.professionOf(2847) == "Forge", "la recette est de la Forge")
+  -- window closed: the click casts Forge, the recipe is chosen once the window is there
+  check(R.showRecipe(2847, nil, 3) == "Forge", "fenêtre fermée : le clic lance le sort Forge")
+  check(smith.selected == nil, "rien de choisi avant la fenêtre")
+  smith.env.TradeSkillFrame.shown = true
+  fire(smith, "TRADE_SKILL_SHOW"); advance(1)
+  check(smith.selected and smith.selected.item == 2847 and smith.makeCount == 3,
+    "fenêtre ouverte : la hache est choisie (catégorie repliée dépliée), 3 à faire")
+  -- window already open on Forge: nothing cast, chosen at once
+  smith.selected = nil
+  check(R.showRecipe(2841, nil, 1) == nil and smith.selected and smith.selected.item == 2841,
+    "fenêtre déjà ouverte : choisie tout de suite, rien à lancer")
+  check(R.showRecipe(9999, nil, 1) == nil and lastLog(smith):find("ne connais pas", 1, true), "recette inconnue : dit")
+  -- asked, but the window never came: nothing chosen later by surprise
+  smith.env.TradeSkillFrame.shown = false
+  smith.selected = nil
+  R.showRecipe(2841, nil, 1)
+  advance(10)
+  smith.env.TradeSkillFrame.shown = true
+  fire(smith, "TRADE_SKILL_SHOW"); advance(1)
+  check(smith.selected == nil, "fenêtre ouverte bien plus tard : pas de choix surprise")
+  -- Mining's window opens with Smelting
+  check(R.openSpell("Minage") == "Fondre" and R.openSpell("Forge") == "Forge", "Minage s'ouvre avec Fondre")
+
+  -- in the window: a job, the secure button over it
+  local o = alice.ns.Orders.create(2847, itemLink(2847), 2, 0, 0)
+  advance(0.1); pressEnter(alice)
+  smith.ns.Orders.accept(alice.full .. "#" .. o.id)
+  advance(0.5)
+  smith.env.TradeSkillFrame.shown = false
+  local ok, err = pcall(smith.ns.UI.show, "jobs")
+  check(ok, "onglet Mes travaux" .. (ok and "" or (" : " .. tostring(err))))
+  local row
+  for _, f in ipairs(smith.frames) do
+    if f.scripts.OnEnter and f.scripts.OnMouseUp and rawget(f, "job") then row = f end
+  end
+  check(row ~= nil and row.job.itemID == 2847, "la ligne du travail porte sa commande")
+  for _, b in ipairs(row.buttons) do b.GetLeft = function() return 400 end end
+  ok, err = pcall(row.scripts.OnEnter, row)
+  local opener
+  for _, f in ipairs(smith.frames) do if f.template == "SecureActionButtonTemplate" then opener = f end end
+  check(ok and opener and opener.row == row, "survol : le bouton sécurisé se pose sur la ligne" .. (ok and "" or (" : " .. tostring(err))))
+  opener.scripts.PreClick(opener, "LeftButton", false)
+  check(opener.attrs.type == "spell" and opener.attrs.spell == "Forge", "clic : il lance Forge")
+  opener.scripts.PostClick(opener, "LeftButton", false)
+  check(opener.attrs.type == nil, "après le clic : plus rien à lancer (pas de second lancer)")
+  smith.env.TradeSkillFrame.shown = true
+  fire(smith, "TRADE_SKILL_SHOW"); advance(1)
+  check(smith.selected and smith.selected.item == 2847 and smith.makeCount == 2, "puis la recette est choisie, 2 à faire")
+  opener.scripts.PreClick(opener, "LeftButton", false)
+  check(opener.attrs.type == nil, "fenêtre déjà ouverte : le clic ne lance rien (elle se refermerait)")
+  smith.online = false
 end
 
 section("Usurpation : seules les réponses du propriétaire comptent")

@@ -2,7 +2,7 @@
 --   board   other players' open orders (accept, whisper)
 --   offers  other crafters' offers (whisper)
 --   mine    the form (an order, or an offer of ours) and this character's orders and offers
---   jobs    orders this character accepted
+--   jobs    orders this character accepted (a click opens the recipe; Delivered closes it)
 -- Every text is set in UI.refresh, so a language change shows at once. Look: Theme.lua.
 local ADDON, ns = ...
 
@@ -16,6 +16,7 @@ local TABS = { "board", "offers", "mine", "jobs" }
 local LIST_TOP = { board = -126, offers = -126, mine = -302, jobs = -92 }
 local ROWS = { -12, -44, -76, -108, -140 }   -- the form's lines (centres)
 local MAX_REAGENTS = 8
+local MAX_BUTTONS = 4
 local tabButtons, rows, form = {}, {}, {}
 local current = "board"
 local formMode = "order"    -- the form posts an order, or an offer of ours
@@ -87,6 +88,92 @@ local function clicked(fn)
 end
 
 
+-- ---------------------------------------------------------------------------
+-- A click on a job opens the profession window on its recipe. Opening that window means
+-- casting the profession's spell, which only a secure button may do, on a click. One such
+-- button sits outside our window (a secure child would lock the window in combat) and is
+-- laid over the job under the mouse; in combat it stays away and the click only explains.
+
+local opener
+local function inCombat() return InCombatLockdown and InCombatLockdown() and true or false end
+
+local function hideOpener()
+  if opener and opener:IsShown() and not inCombat() then opener:Hide() end
+end
+
+-- The game acts on the press or on the release of the button, per its own setting.
+local function acts(down)
+  local onDown = GetCVarBool and GetCVarBool("ActionButtonUseKeyDown") and true or false
+  return (down and true or false) == onDown
+end
+
+local function getOpener()
+  if opener or inCombat() then return opener end
+  local ok, b = pcall(CreateFrame, "Button", "ForeverCraftOrderOpener", UIParent, "SecureActionButtonTemplate")
+  if not ok or not b then return nil end
+  opener = b
+  b:RegisterForClicks("LeftButtonUp", "LeftButtonDown")
+  Th.fill(b, Th.C.hover, 0.06, "HIGHLIGHT")
+  b:SetScript("PreClick", function(self, _, down)
+    if not acts(down) then return end
+    local job = self.job
+    if inCombat() then
+      if job then ns.Recipes.cannotOpen(job.itemID, job.spellID) end
+      return
+    end
+    local spell = job and ns.Recipes.showRecipe(job.itemID, job.spellID, job.qty)
+    self:SetAttribute("type", spell and "spell" or nil)
+    self:SetAttribute("spell", spell)
+  end)
+  -- cast once: the other half of the click (press or release) finds nothing to cast
+  b:SetScript("PostClick", function(self)
+    if inCombat() then return end
+    self:SetAttribute("type", nil)
+    self:SetAttribute("spell", nil)
+  end)
+  b:SetScript("OnEnter", function(self)
+    local r = self.row
+    if r and r:GetScript("OnEnter") then r:GetScript("OnEnter")(r) end
+  end)
+  b:SetScript("OnLeave", function()
+    GameTooltip:Hide()
+    hideOpener()
+  end)
+  b:EnableMouseWheel(true)
+  b:SetScript("OnMouseWheel", function(_, delta)
+    hideOpener()
+    local wheel = scroll and scroll:GetScript("OnMouseWheel")
+    if wheel then wheel(scroll, delta) end
+  end)
+  ns.on("PLAYER_REGEN_DISABLED", function() if b:IsShown() then b:Hide() end end) -- still allowed then
+  b:Hide()
+  return b
+end
+
+-- Over the job's icon and texts (its buttons stay free), within the visible list.
+local function placeOpener(r)
+  if inCombat() or not r.job then return end
+  local o = getOpener()
+  local left, top, bottom = r:GetLeft(), r:GetTop(), r:GetBottom()
+  local right = r:GetRight()
+  for b = #r.buttons, 1, -1 do
+    local btn = r.buttons[b]
+    if btn:IsShown() and btn:GetLeft() then right = btn:GetLeft() - 4; break end
+  end
+  local sTop, sBottom = scroll:GetTop(), scroll:GetBottom()
+  if not (o and left and right and top and bottom and sTop and sBottom) then return end
+  top, bottom = math.min(top, sTop), math.max(bottom, sBottom)
+  if top <= bottom or right <= left then hideOpener(); return end
+  local k = r:GetEffectiveScale() / UIParent:GetEffectiveScale()
+  o:ClearAllPoints()
+  o:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left * k, top * k)
+  o:SetSize((right - left) * k, (top - bottom) * k)
+  o:SetFrameStrata(frame:GetFrameStrata())
+  o:SetFrameLevel(r:GetFrameLevel() + 10)
+  o.row, o.job = r, r.job
+  o:Show()
+end
+
 -- a form label, without its colon (labels sit above their field)
 local function label(key) return (T(key):gsub("%s*:%s*$", "")) end
 
@@ -113,7 +200,7 @@ local function getRow(i)
   r.meta:SetPoint("TOPLEFT", r.detail, "BOTTOMLEFT", 0, -2)
   for _, fs in ipairs({ r.name, r.detail, r.meta }) do fs:SetWidth(300) end
   r.buttons = {}
-  for b = 1, 3 do
+  for b = 1, MAX_BUTTONS do
     local btn = Th.button(r, 84, nil, b == 1 and "primary" or "secondary")
     if b == 1 then btn:SetPoint("RIGHT", r, "RIGHT", -10, 0)
     else btn:SetPoint("RIGHT", r.buttons[b - 1], "LEFT", -6, 0) end
@@ -125,22 +212,42 @@ local function getRow(i)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     if self.spellID then GameTooltip:SetSpellByID(self.spellID) else GameTooltip:SetItemByID(self.itemID) end
     if self.order then UI.addReagentLines(self.order) end
+    if self.job then
+      GameTooltip:AddLine(" ")
+      GameTooltip:AddLine(T("CRAFT_CLICK"), 0.4, 0.8, 1)
+    end
     GameTooltip:Show()
+    if self.job and not (opener and opener:IsShown() and opener.row == self) then placeOpener(self) end
   end)
   r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- a job clicked without the secure button over it (in combat): explain
+  r:SetScript("OnMouseUp", function(self, button)
+    local job = self.job
+    if button ~= "LeftButton" or not job then return end
+    if inCombat() then ns.Recipes.cannotOpen(job.itemID, job.spellID); return end
+    local spell = ns.Recipes.showRecipe(job.itemID, job.spellID, job.qty)
+    if spell then ns.say(T("CRAFT_OPEN_FIRST", spell)) end
+  end)
   rows[i] = r
   return r
 end
 
--- d = { itemID or spellID, name, detail, meta, actions = { {label, fn, disabled}, ... } } (actions right to left)
+-- d = { itemID or spellID, name, detail, meta, actions = { {label, fn, disabled}, ... } (right to left),
+--       job = the order to make, when a click opens its recipe }
 local function setRow(r, d)
-  r.itemID, r.spellID, r.order = d.itemID, d.spellID, d.order
+  r.itemID, r.spellID, r.order, r.job = d.itemID, d.spellID, d.order, d.job
+  -- four buttons: narrower, and the texts make room
+  local bw = #d.actions >= 4 and 74 or 84
+  local n = #d.actions
+  local textW = math.min(300, W - 44 - 60 - n * bw - (n - 1) * 6 - 16)
+  for _, fs in ipairs({ r.name, r.detail, r.meta }) do fs:SetWidth(textW) end
   r.icon:SetTexture(ns.craftIcon(d))
   r.name:SetText(ink(d.name))
   r.detail:SetText(ink(d.detail))
   r.meta:SetText(ink(d.meta))
-  for b = 1, 3 do
+  for b = 1, MAX_BUTTONS do
     local btn, a = r.buttons[b], d.actions[b]
+    btn:SetWidth(bw)
     if a then
       btn:SetText(a.label)
       btn:SetScript("OnClick", clicked(a.fn))
@@ -279,11 +386,12 @@ local function jobsData()
   for _, s in ipairs(ns.Orders.jobs()) do
     local k = ns.Orders.key(s.owner, s.id)
     out[#out + 1] = {
-      itemID = s.itemID, spellID = s.spellID, order = s,
+      itemID = s.itemID, spellID = s.spellID, order = s, job = s,
       name = itemText(s.itemID, s.link, s.spellID),
       detail = detailText(s),
       meta = T(s.offer and "JOB_META_OFFER" or "JOB_META", ns.shortName(s.owner), ns.ageText(s.acceptedAt)),
       actions = {
+        { label = T("HONOR_BTN"), fn = function() ns.Orders.honor(k) end },
         { label = T("WHISPER"), fn = function() whisper(s.owner) end },
         { label = T("INVITE"), fn = function() invite(s.owner) end },
         { label = T("GIVE_UP"), fn = function() ns.Orders.release(k) end },
@@ -596,6 +704,7 @@ local function build()
   frame = Th.window("ForeverCraftOrderFrame", W, H, "HIGH")
   frame:SetPoint("CENTER")
   frame:SetScript("OnShow", function() UI.refresh() end)
+  frame:HookScript("OnHide", hideOpener)
   title = frame.title
 
   optionsButton = Th.button(frame, 84, nil, "secondary")
@@ -631,6 +740,7 @@ local function build()
   buildForm()
 
   scroll, content = Th.scroll(frame)
+  scroll:HookScript("OnVerticalScroll", hideOpener)
   content:SetSize(W - 44, 10)
 
   emptyText = Th.text(frame, Th.F.muted, "CENTER")
@@ -674,7 +784,11 @@ function UI.refresh()
 
   local data, empty = DATA[current]()
   for i, d in ipairs(data) do setRow(getRow(i), d) end
-  for i = #data + 1, #rows do rows[i]:Hide() end
+  for i = #data + 1, #rows do rows[i].job = nil; rows[i]:Hide() end
+  -- the secure button follows the job now under it, or goes
+  if opener and opener:IsShown() and not inCombat() then
+    if opener.row and opener.row.job and opener.row:IsShown() then placeOpener(opener.row) else hideOpener() end
+  end
   content:SetHeight(math.max(10, #data * ROW_H))
   Th.updateScroll(scroll)
   emptyText:SetText(#data == 0 and empty or "")
