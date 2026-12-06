@@ -21,13 +21,14 @@ ns.Browse = Browse
 
 local T = function(...) return ns.T(...) end
 local W, H = 740, 560
+local SEARCH_W = 220
 local LEFT_W = 180          -- profession list
 local ROW_H, MAX_ROWS = 42, 200
 local HEAD_H = 28           -- a category's line
 local RIGHT_W = 130         -- crafters column
 local OFFER_W = 76          -- the Offer button, on the recipes this character knows
 local Th = ns.Theme
-local frame, search, scroll, content, emptyText, countText, loadText, title, headName, headWho, mineChip
+local frame, search, scroll, content, emptyText, countText, loadText, title, headName, headWho, mineChip, usableChip
 local profButtons, rows, heads = {}, {}, {}
 local folded = {}           -- [category key] = true (folded) / false (open), as clicked; else see FIT
 local FIT = MAX_ROWS        -- a list this long or shorter opens with every category unfolded
@@ -91,9 +92,84 @@ local function useLevel(e)
   return lv
 end
 
--- With "my recipes" on, only what this character knows.
+-- ---------------------------------------------------------------------------
+-- "Usable by me": what this character can wear or wield (its class, as in Classic: mail and
+-- plate from level 40 for the classes that get them later), and use at its level. Enchants,
+-- potions and the rest: by their level only.
+
+local W_AXE1, W_AXE2, W_BOW, W_GUN, W_MACE1, W_MACE2, W_POLE, W_SWORD1, W_SWORD2 = 0, 1, 2, 3, 4, 5, 6, 7, 8
+local W_STAFF, W_FIST, W_DAGGER, W_THROWN, W_XBOW, W_WAND = 10, 13, 15, 16, 18, 19
+local A_CLOTH, A_LEATHER, A_MAIL, A_PLATE, A_SHIELD, A_LIBRAM, A_IDOL, A_TOTEM = 1, 2, 3, 4, 6, 7, 8, 9
+
+local function set(...)
+  local t = {}
+  for _, v in ipairs({ ... }) do t[v] = true end
+  return t
+end
+
+-- weapons: subclasses; armor: subclass = true, or the level it comes at
+local CLASS_GEAR = {
+  WARRIOR = { weapons = set(W_AXE1, W_AXE2, W_BOW, W_GUN, W_MACE1, W_MACE2, W_POLE, W_SWORD1, W_SWORD2, W_STAFF,
+                            W_FIST, W_DAGGER, W_THROWN, W_XBOW),
+              armor = { [A_CLOTH] = true, [A_LEATHER] = true, [A_MAIL] = true, [A_PLATE] = 40, [A_SHIELD] = true } },
+  PALADIN = { weapons = set(W_AXE1, W_AXE2, W_MACE1, W_MACE2, W_POLE, W_SWORD1, W_SWORD2),
+              armor = { [A_CLOTH] = true, [A_LEATHER] = true, [A_MAIL] = true, [A_PLATE] = 40, [A_SHIELD] = true,
+                        [A_LIBRAM] = true } },
+  HUNTER  = { weapons = set(W_AXE1, W_AXE2, W_BOW, W_GUN, W_POLE, W_SWORD1, W_SWORD2, W_STAFF, W_FIST, W_DAGGER,
+                            W_THROWN, W_XBOW),
+              armor = { [A_CLOTH] = true, [A_LEATHER] = true, [A_MAIL] = 40 } },
+  ROGUE   = { weapons = set(W_BOW, W_GUN, W_MACE1, W_SWORD1, W_FIST, W_DAGGER, W_THROWN, W_XBOW),
+              armor = { [A_CLOTH] = true, [A_LEATHER] = true } },
+  PRIEST  = { weapons = set(W_MACE1, W_STAFF, W_DAGGER, W_WAND), armor = { [A_CLOTH] = true } },
+  SHAMAN  = { weapons = set(W_AXE1, W_AXE2, W_MACE1, W_MACE2, W_STAFF, W_FIST, W_DAGGER),
+              armor = { [A_CLOTH] = true, [A_LEATHER] = true, [A_MAIL] = 40, [A_SHIELD] = true, [A_TOTEM] = true } },
+  MAGE    = { weapons = set(W_SWORD1, W_STAFF, W_DAGGER, W_WAND), armor = { [A_CLOTH] = true } },
+  WARLOCK = { weapons = set(W_SWORD1, W_STAFF, W_DAGGER, W_WAND), armor = { [A_CLOTH] = true } },
+  DRUID   = { weapons = set(W_MACE1, W_MACE2, W_STAFF, W_FIST, W_DAGGER),
+              armor = { [A_CLOTH] = true, [A_LEATHER] = true, [A_IDOL] = true } },
+}
+Browse.CLASS_GEAR = CLASS_GEAR
+
+local function me()
+  local class = UnitClass and select(2, UnitClass("player"))
+  local level = UnitLevel and tonumber(UnitLevel("player")) or 0
+  return ns.str(class), level
+end
+
+-- Whether this character can use what the recipe makes. A level still loading: kept.
+function Browse.usable(itemID, spellID)
+  if spellID or not itemID then return true end
+  local class, level = me()
+  local need = itemLevels[itemID]
+  if need == nil then
+    need = ns.itemMinLevel(itemID)
+    itemLevels[itemID] = need
+  end
+  if need and level > 0 and need > level then return false end
+  local gear = class and CLASS_GEAR[class]
+  if not gear or type(GetItemInfoInstantF) ~= "function" then return true end
+  local ok, _, _, _, slot, _, classID, sub = pcall(GetItemInfoInstantF, itemID)
+  if not ok then return true end
+  classID, sub = tonumber(classID), tonumber(sub)
+  if classID == 2 then
+    -- fishing poles and the odd ones: anyone
+    if sub == 14 or sub == 20 then return true end
+    return gear.weapons[sub] == true
+  elseif classID == 4 then
+    if ns.str(slot) == "INVTYPE_CLOAK" then return true end
+    if sub == 0 or sub == 5 then return true end -- rings, necks, trinkets, held in off-hand, cosmetic
+    local from = gear.armor[sub]
+    if from == true then return true end
+    return type(from) == "number" and level >= from
+  end
+  return true
+end
+
+-- With "my recipes" on, only what this character knows; with "usable by me", what it can use.
 local function shown(itemID, spellID)
-  return not onlyMine or ns.Recipes.canCraft(itemID, spellID) == true
+  if onlyMine and ns.Recipes.canCraft(itemID, spellID) ~= true then return false end
+  if ns.db and ns.db.settings.catalogUsable and not Browse.usable(itemID, spellID) then return false end
+  return true
 end
 
 -- entries: { itemID or spellID, name (nil while loading), prof }
@@ -429,7 +505,7 @@ end
 
 local function profCount(i)
   local p = ns.CATALOG[i]
-  if not onlyMine then return #p.items + #p.enchants end
+  if not onlyMine and not ns.db.settings.catalogUsable then return #p.items + #p.enchants end
   local n = 0
   for _, id in ipairs(p.items) do if shown(id) then n = n + 1 end end
   for _, id in ipairs(p.enchants) do if shown(nil, id) then n = n + 1 end end
@@ -477,6 +553,7 @@ function Browse.refresh()
   end
   search.hint:SetText(T("CAT_SEARCH_HINT"))
   Th.setChip(mineChip, T("CAT_MINE"), onlyMine)
+  Th.setChip(usableChip, T("CAT_USABLE"), ns.db.settings.catalogUsable and true or false)
   headName:SetText(T("CAT_HEAD_RECIPE"))
   headWho:SetText(T("CAT_HEAD_WHO"))
 
@@ -505,7 +582,8 @@ function Browse.refresh()
   content:SetHeight(math.max(10, y))
   Th.updateScroll(scroll)
   local empty = "CAT_EMPTY"
-  if onlyMine then empty = ns.Recipes.canCraft(nil, nil) == nil and "CAT_EMPTY_NOPROF" or "CAT_EMPTY_MINE" end
+  if onlyMine then empty = ns.Recipes.canCraft(nil, nil) == nil and "CAT_EMPTY_NOPROF" or "CAT_EMPTY_MINE"
+  elseif ns.db.settings.catalogUsable then empty = "CAT_EMPTY_USABLE" end
   emptyText:SetText(#list == 0 and T(empty) or "")
   countText:SetText(cut and T("CAT_MORE", #list) or T("CAT_COUNT", #list))
   loadText:SetText(loading > 0 and T("CAT_LOADING", loading) or "")
@@ -541,7 +619,7 @@ local function build()
   sep:SetPoint("BOTTOMLEFT", LEFT_W + 6, 1)
   sep:SetWidth(1)
 
-  search = Th.input(frame, 260)
+  search = Th.input(frame, SEARCH_W)
   search:SetPoint("TOPLEFT", LEFT_W + 22, -52)
   search:HookScript("OnTextChanged", function() Th.scrollTop(scroll); Browse.refresh() end)
   search:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
@@ -551,6 +629,19 @@ local function build()
     Browse.refresh()
   end)
   mineChip:SetPoint("LEFT", search, "RIGHT", 10, 0)
+  usableChip = Th.chip(frame, function()
+    ns.db.settings.catalogUsable = not ns.db.settings.catalogUsable
+    Th.scrollTop(scroll)
+    Browse.refresh()
+  end)
+  usableChip:SetPoint("LEFT", mineChip, "RIGHT", 6, 0)
+  usableChip:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText(T("CAT_USABLE"))
+    GameTooltip:AddLine(T("CAT_USABLE_TT"), 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  usableChip:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
   -- column titles
   headName = Th.text(frame, Th.F.muted)

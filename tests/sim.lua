@@ -13,7 +13,8 @@ local UI_FILES = { "Theme.lua", "UI.lua", "Browse.lua", "Options.lua", "Minimap.
 
 local W = { t = 1000, server = 1800000000, timers = {}, clients = {}, mail = {}, failures = 0, checks = 0,
             kinds = {},   -- [itemID] = the item's subclass, as the client's data gives it at once
-            levels = {} } -- [itemID] = the level needed to use it
+            levels = {},  -- [itemID] = the level needed to use it
+            subs = {} }   -- [itemID] = its subclass ID (weapon or armor type)
 
 local function addTimer(delay, fn, interval)
   local tm = { at = W.t + delay, fn = fn, interval = interval }
@@ -90,6 +91,8 @@ local function newClient(name, opts)
   end
   env.geterrorhandler = function() return function(e) error(e, 0) end end
   env.GetTime = function() return W.t end
+  env.UnitClass = function() return "Classe", opts.class or "WARRIOR" end
+  env.UnitLevel = function() return opts.level or 60 end
   env.GetServerTime = function() return W.server end
   env.time = function() return W.server end
   env.GetBuildInfo = function() return "1.60.1", "1", "Dec 2026", opts.forever and 16001 or 110200 end
@@ -183,8 +186,8 @@ local function newClient(name, opts)
     DoesItemExistByID = function() return true end,
     GetItemInfoInstant = function(id)
       local kind = W.kinds[id]
-      if type(kind) == "table" then return id, "Armure", kind[1], kind[2], 1, 4, 0 end -- { subclass, slot }
-      if kind then return id, "Arme", kind, "INVTYPE_WEAPON", 1, 2, 0 end
+      if type(kind) == "table" then return id, "Armure", kind[1], kind[2], 1, 4, W.subs[id] or 0 end -- { subclass, slot }
+      if kind then return id, "Arme", kind, "INVTYPE_WEAPON", 1, 2, W.subs[id] or 0 end
     end,
   }
   env.C_ChatInfo = {
@@ -1487,6 +1490,47 @@ do
   local ok, err = pcall(B.show)
   check(ok, "catalogue affiché par catégories" .. (ok and "" or (" : " .. tostring(err))))
   c.online = false
+end
+
+section("Catalogue : filtre « Utilisable par moi »")
+do
+  local function client(name, class, level) return newClient(name, { ui = true, class = class, level = level }) end
+  -- 941 dague, 942 hache à deux mains, 943 baguette, 944 plaques (torse), 945 mailles, 946 cape,
+  -- 947 cuir niveau 50, 948 potion niveau 20, 949 bouclier
+  W.kinds[941], W.subs[941] = "Dagues", 15
+  W.kinds[942], W.subs[942] = "Haches à deux mains", 1
+  W.kinds[943], W.subs[943] = "Baguettes", 19
+  W.kinds[944], W.subs[944] = { "Plaques", "INVTYPE_CHEST" }, 4
+  W.kinds[945], W.subs[945] = { "Mailles", "INVTYPE_CHEST" }, 3
+  W.kinds[946], W.subs[946] = { "Tissu", "INVTYPE_CLOAK" }, 1
+  W.kinds[947], W.subs[947], W.levels[947] = { "Cuir", "INVTYPE_HAND" }, 2, 50
+  W.levels[948] = 20
+  W.kinds[949], W.subs[949] = { "Boucliers", "INVTYPE_SHIELD" }, 6
+  local function usable(c)
+    local t = {}
+    for _, id in ipairs({ 941, 942, 943, 944, 945, 946, 947, 948, 949 }) do
+      if c.ns.Browse.usable(id) then t[#t + 1] = id end
+    end
+    return table.concat(t, " ")
+  end
+  local mage = client("Magicien", "MAGE", 60)
+  check(usable(mage) == "941 943 946 948", "mage 60 : dague, baguette, cape, potion (" .. usable(mage) .. ")")
+  local war = client("Guerrier", "WARRIOR", 60)
+  check(usable(war) == "941 942 944 945 946 947 948 949", "guerrier 60 : tout sauf la baguette (" .. usable(war) .. ")")
+  local young = client("Jeune", "WARRIOR", 30)
+  check(usable(young) == "941 942 945 946 948 949", "guerrier 30 : pas de plaques avant 40, ni le cuir niveau 50 (" .. usable(young) .. ")")
+  local hunt = client("Chasseur", "HUNTER", 45)
+  check(usable(hunt) == "941 942 945 946 948", "chasseur 45 : mailles depuis 40, pas de bouclier (" .. usable(hunt) .. ")")
+  check(mage.ns.Browse.usable(nil, 905) == true, "un enchantement reste affiché")
+  -- the chip: kept between sessions, the catalog shows it
+  local ok, err = pcall(mage.ns.Browse.show)
+  check(ok, "catalogue affiché" .. (ok and "" or (" : " .. tostring(err))))
+  local chip
+  for _, f in ipairs(mage.frames) do if rawget(f, "label") and f.label.text == mage.ns.T("CAT_USABLE") then chip = f end end
+  check(chip ~= nil and mage.ns.db.settings.catalogUsable == false, "bouton « Utilisable par moi », éteint au départ")
+  ok, err = pcall(chip.scripts.OnClick, chip)
+  check(ok and mage.ns.db.settings.catalogUsable == true, "un clic l'allume (gardé dans les réglages)" .. (ok and "" or (" : " .. tostring(err))))
+  for _, c in ipairs({ mage, war, young, hunt }) do c.online = false end
 end
 
 section("Bouton de la minimap")

@@ -26,7 +26,9 @@ Une commande non republiée disparaît des listes après 60 min par défaut (bou
 par métier (Forge, Couture, Travail du cuir, Ingénierie, Alchimie, Enchantement, Cuisine, Secourisme,
 fonte du Minage), avec une recherche par nom. Un clic met l'objet ou l'enchantement dans le formulaire :
 pas besoin de l'avoir sur soi ni d'en voir un lien. Les noms et icônes viennent du jeu, dans sa langue
-(ceux des objets arrivent du serveur au fil de l'affichage).
+(ceux des objets arrivent du serveur au fil de l'affichage). Le filtre **Utilisable par moi** ne garde
+que ce que ton personnage peut porter (armures et armes de sa classe, mailles ou plaques à partir du
+niveau 40 pour les classes qui les reçoivent alors) et utiliser à son niveau.
 
 **Message de publication** (options) : le texte de l'annonce est personnalisable, par exemple
 `WTB craft {objet}{qte} - {compos} - tip {pourboire}`. Seul `{objet}` est obligatoire (c'est le lien que
