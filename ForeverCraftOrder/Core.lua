@@ -22,6 +22,7 @@ local DEFAULTS = {
   onlyCraftable = false,    -- board shows only what this character can craft
   onlyReady = false,        -- offers list shows only what can be made now
   catalogUsable = false,    -- catalog shows only what this character can use (class, level)
+  onlyOnline = false,       -- artisans list shows only the players found online
   sound = true,
   minimapHide = false,      -- the minimap button is shown
   minimapAngle = 200,       -- its place around the minimap, in degrees
@@ -334,6 +335,14 @@ function ns.notify(msg, loud)
   end
 end
 
+-- What this character comes for (chosen in the setup assistant or the options):
+-- "crafter", "buyer" or "both" (the default). A buyer is not listed among the artisans,
+-- shares no recipe list and does not see the orders to make.
+function ns.role()
+  local r = ns.char and ns.char.role
+  return (r == "crafter" or r == "buyer") and r or "both"
+end
+
 function ns.refresh()
   if ns.UI and ns.UI.refresh then ns.UI.refresh() end
   if ns.Options and ns.Options.refresh then ns.Options.refresh() end
@@ -443,7 +452,7 @@ end)
 -- Slash commands and the addon compartment
 
 local function help()
-  for _, k in ipairs({ "HELP_OPEN", "HELP_NEW", "HELP_OPTIONS", "HELP_CATALOG", "HELP_SYNC", "HELP_MINIMAP", "HELP_TEST", "HELP_DEBUG" }) do ns.say(ns.T(k)) end
+  for _, k in ipairs({ "HELP_OPEN", "HELP_NEW", "HELP_OPTIONS", "HELP_SETUP", "HELP_CATALOG", "HELP_SYNC", "HELP_MINIMAP", "HELP_TEST", "HELP_DEBUG" }) do ns.say(ns.T(k)) end
 end
 
 -- A slash command is typed and sent with Enter: a hardware event, like a click, so the
@@ -458,6 +467,8 @@ SlashCmdList.FOREVERCRAFTORDER = function(msg)
     if ns.UI then ns.UI.show("mine") end
   elseif msg == "options" or msg == "config" then
     if ns.Options then ns.Options.open() end
+  elseif msg == "assistant" or msg == "setup" then
+    if ns.Setup then ns.Setup.show(1) end
   elseif msg == "catalogue" or msg == "catalog" then
     if ns.Browse then ns.Browse.show() end
   elseif msg == "minimap" then

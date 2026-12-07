@@ -18,9 +18,11 @@ Orders.lua
 Recipes.lua
 Catalog.lua
 Crafters.lua
+Artisans.lua
 Offers.lua
 Theme.lua
 UI.lua
 Browse.lua
 Options.lua
+Setup.lua
 Minimap.lua

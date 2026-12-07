@@ -135,7 +135,7 @@ function Theme.window(name, w, h, strata)
   local icon = f:CreateTexture(nil, "ARTWORK")
   icon:SetSize(22, 22)
   icon:SetPoint("TOPLEFT", 14, -9)
-  icon:SetTexture("Interface\Icons\Trade_BlackSmithing")
+  icon:SetTexture("Interface\\Icons\\Trade_BlackSmithing")
   f.title = Theme.text(f, Theme.F.title)
   f.title:SetPoint("LEFT", icon, "RIGHT", 10, 0)
 

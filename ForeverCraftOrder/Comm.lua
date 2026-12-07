@@ -104,6 +104,9 @@ function Comm.register(cmd, fn) handlers[cmd] = fn end
 -- fn(name): a player we just whispered is not online.
 function Comm.onOffline(fn) offlineListeners[#offlineListeners + 1] = fn end
 
+-- GetTime() of our last whisper that left for this player, or nil.
+function Comm.lastWhisper(name) return name and recent[name] end
+
 function Comm.whisperedRecently(name, window)
   local t = name and recent[name]
   return t ~= nil and GetTime() - t < (window or 10)
@@ -137,6 +140,7 @@ function Comm.dispatch(sender, text)
   local fn = handlers[parts[1]]
   if fn then
     if ns.Orders then ns.Orders.addPeer(sender) end -- runs the addon and is online: a peer
+    if ns.Artisans then ns.Artisans.heard(sender) end
     fn(sender, parts)
   end
 end

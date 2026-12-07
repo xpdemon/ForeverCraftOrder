@@ -5,8 +5,8 @@
 
 local ADDON_DIR = (arg and arg[1]) or "ForeverCraftOrder"
 local FILES = { "Core.lua", "Locales.lua", "Comm.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua",
-                "Catalog.lua", "Crafters.lua", "Offers.lua" }
-local UI_FILES = { "Theme.lua", "UI.lua", "Browse.lua", "Options.lua", "Minimap.lua" }
+                "Catalog.lua", "Crafters.lua", "Artisans.lua", "Offers.lua" }
+local UI_FILES = { "Theme.lua", "UI.lua", "Browse.lua", "Options.lua", "Setup.lua", "Minimap.lua" }
 
 -- ---------------------------------------------------------------------------
 -- world: clock, timers, network
@@ -1740,6 +1740,185 @@ do
   for _, c in ipairs({ buyer, buyer2, buyer3, buyer4, mute }) do c.online = false end
 end
 
+section("Artisans : métiers et niveaux partagés pendant la synchro")
+do
+  local smith = newClient("Forgeur", { ui = true, profession = "Forge", classicRecipes = {
+    { name = "Matériaux", kind = "header" }, { name = "Barre", kind = "easy", item = 2841 } } })
+  local A = smith.ns.Artisans
+  fire(smith, "TRADE_SKILL_SHOW"); advance(1)
+  local sk = smith.ns.char.skills
+  check(sk and sk[164] and sk[164][1] == 75 and sk[164][2] == 150, "fenêtre de métier : Forge 75/150 lu")
+  -- the character's skill list (classic API): professions only, by their name
+  local lines = { { "Métiers", true }, { "Forge", false, 80, 150 }, { "Minage", false, 120, 150 },
+                  { "Compétences d'armes", true }, { "Épées", false, 200, 300 } }
+  smith.env.GetNumSkillLines = function() return #lines end
+  smith.env.GetSkillLineInfo = function(i) local l = lines[i]; return l[1], l[2], nil, l[3], 0, 0, l[4] end
+  fire(smith, "SKILL_LINES_CHANGED"); advance(2)
+  sk = smith.ns.char.skills
+  local n = 0
+  for _ in pairs(sk) do n = n + 1 end
+  check(n == 2 and sk[164][1] == 80 and sk[186][1] == 120, "liste des compétences : Forge 80, Minage 120, pas les armes")
+  check(A.encode(sk) == "164.80.150,186.120.150", "format : métier.niveau.max, par identifiant")
+  local d = A.decode("164.80.150,186.120.150")
+  check(d and d[186][2] == 150 and A.decode("") ~= nil, "relu à l'identique (vide accepté)")
+  check(A.decode("999.1.2") == nil and A.decode("164.200.150") == nil and A.decode("164.x.150") == nil, "métier inconnu ou niveau impossible : refusé")
+
+  -- a buyer (with a profession of its own) syncs with the smith
+  local buyer = newClient("Acheteuse", { ui = true, recipes = { 2000 } })
+  fire(buyer, "TRADE_SKILL_SHOW"); advance(1)
+  buyer.ns.char.role = "buyer"
+  buyer.ns.char.skills = { [197] = { 50, 75 } }
+  buyer.ns.db.peers[smith.full] = W.server
+  buyer.ns.Orders.requestSync(false)
+  advance(30)
+  local list = buyer.ns.Artisans.list()
+  check(#list == 1 and list[1].name == smith.full and list[1].skills[164][1] == 80 and not list[1].relay,
+    "l'acheteuse voit le forgeron, ses métiers et niveaux")
+  local known = smith.ns.db.artisans and smith.ns.db.artisans[buyer.full]
+  check(known and next(known.skills) == nil and #A.list() == 0, "l'acheteuse n'apparaît pas chez le forgeron")
+  smith.ns.db.peers[buyer.full] = W.server
+  advance(200)
+  smith.ns.Orders.requestSync(false)
+  advance(30)
+  check(smith.ns.db.crafters == nil or smith.ns.db.crafters[buyer.full] == nil, "une acheteuse n'envoie pas sa liste de recettes")
+  check(#A.list() == 0, "toujours pas listée après sa réponse à une synchro")
+
+  -- a third player knows only the buyer: a player the buyer heard of an hour ago comes relayed
+  -- (the smith too, then directly: the buyer names him as a contact)
+  buyer.ns.db.artisans["Lointain-Realm"] = { at = W.server - 3600, skills = { [171] = { 250, 300 } } }
+  local third = newClient("Tiers", { ui = true })
+  third.ns.db.peers[buyer.full] = W.server
+  third.ns.Orders.requestSync(false)
+  advance(30)
+  local T3 = third.ns.Artisans
+  local far = third.ns.db.artisans["Lointain-Realm"]
+  check(far and far.relay and far.skills[171][1] == 250 and math.abs(W.server - 3600 - far.at) < 60,
+    "relayé : le tiers connaît un joueur par l'acheteuse, avec l'âge de la nouvelle")
+  local direct = third.ns.db.artisans[smith.full]
+  check(direct and not direct.relay and direct.skills[186][1] == 120, "le forgeron, présenté comme contact, l'a dit lui-même")
+  check(#T3.list() == 2 and not third.ns.db.artisans[buyer.full].skills[197], "l'acheteuse n'est pas listée chez le tiers")
+  third.ns.Comm.dispatch("Inconnu-Realm", "MR:Faux-Realm:0:164.10.20")
+  check(third.ns.db.artisans["Faux-Realm"] == nil, "un relais non demandé est ignoré")
+  third.ns.Comm.dispatch(buyer.full, "MR:" .. smith.full .. ":zz:164.1.150")
+  check(third.ns.db.artisans[smith.full].skills[164][1] == 80, "une nouvelle plus ancienne ne remplace pas la récente")
+  local relays = smith.ns.Artisans.relays("Personne-Realm")
+  check(#relays == 0, "on ne relaie pas un joueur sans métier listé")
+
+  -- search: a name, or the start of a profession, in either language
+  local res, skill = T3.search("forge")
+  check(#res == 1 and res[1].name == smith.full and skill == 164, "recherche « forge » : le métier, et le forgeron")
+  res, skill = T3.search("min")
+  check(#res == 1 and skill == 186, "recherche « min » : Minage")
+  res, skill = T3.search("alch")
+  check(#res == 1 and res[1].name == "Lointain-Realm" and skill == 171, "recherche « alch » : l'alchimiste relayé")
+  res, skill = T3.search("tailor")
+  check(#res == 0 and skill == 197, "recherche « tailor » (anglais) : Couture, personne")
+  check(#T3.search("forgeu") == 1 and #T3.search("zzz") == 0, "recherche par nom")
+  check(T3.skillsText(smith.ns.char.skills) == "Minage 120/150 · Forge 80/150", "texte : le plus haut niveau d'abord")
+  check(T3.skillsText(smith.ns.char.skills, 164):find("^Forge") ~= nil, "le métier recherché en premier")
+
+  -- online or not (the smith answered the sync a while ago)
+  advance(130)
+  T3.ping({ smith.full })
+  check(T3.onlineState(smith.full) == "asking", "on demande s'il est en ligne")
+  advance(10)
+  check(T3.onlineState(smith.full) == "online", "il répond : en ligne")
+  smith.online = false
+  T3.ping({ smith.full })
+  advance(10)
+  check(T3.onlineState(smith.full) == "online", "pas redemandé tout de suite")
+  advance(130)
+  T3.ping({ smith.full })
+  advance(10)
+  check(T3.onlineState(smith.full) == "offline", "« joueur introuvable » : hors ligne")
+  check(#T3.search("", true) == 0 and #T3.search("", false) == 2, "filtre « En ligne seulement »")
+  smith.online = true
+
+  -- the tab
+  local ok, err = pcall(third.ns.UI.show, "artisans")
+  check(ok and third.ns.UI.currentTab() == "artisans", "onglet Artisans" .. (ok and "" or (" : " .. tostring(err))))
+  third.ns.db.settings.language = "EN"
+  ok, err = pcall(third.ns.UI.refresh)
+  check(ok, "onglet Artisans en anglais" .. (ok and "" or (" : " .. tostring(err))))
+  third.ns.db.settings.language = nil
+  local row
+  for _, f in ipairs(third.frames) do
+    if rawget(f, "tip") and f.scripts.OnEnter then row = f end
+  end
+  ok, err = pcall(row and row.scripts.OnEnter or error, row)
+  check(ok, "info-bulle d'un artisan" .. (ok and "" or (" : " .. tostring(err))))
+
+  -- the buyer's window: no orders to make, orders only in the form
+  ok, err = pcall(buyer.ns.UI.show, "board")
+  check(ok and buyer.ns.UI.currentTab() ~= "board" and buyer.ns.UI.currentTab() ~= "jobs",
+    "acheteuse : pas d'onglet Commandes ni Mes travaux" .. (ok and "" or (" : " .. tostring(err))))
+  buyer.ns.UI.setMode("offer")
+  buyer.ns.UI.show("mine")
+  check(buyer.ns.UI.formMode() == "order", "acheteuse : le formulaire passe des commandes, pas d'offres")
+  ok = pcall(buyer.ns.UI.show, "artisans")
+  check(ok and buyer.ns.UI.currentTab() == "artisans", "acheteuse : onglet Artisans")
+  local o = alice.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
+  advance(0.1); pressEnter(alice)
+  check(not table.concat(buyer.log, " "):find("Nouvelle commande que tu peux", 1, true), "acheteuse : pas prévenue des commandes à faire")
+  alice.ns.Orders.cancel(o.id); advance(0.5)
+  -- a crafter: offers only, no offers tab
+  smith.ns.char.role = "crafter"
+  smith.ns.UI.setMode("order")
+  ok, err = pcall(smith.ns.UI.show, "offers")
+  check(ok and smith.ns.UI.currentTab() ~= "offers", "artisan : pas d'onglet Offres" .. (ok and "" or (" : " .. tostring(err))))
+  smith.ns.UI.show("mine")
+  check(smith.ns.UI.formMode() == "offer", "artisan : le formulaire propose des offres")
+  smith.ns.char.role = nil
+  check(smith.ns.role() == "both", "sans choix : les deux")
+  for _, c in ipairs({ smith, buyer, third }) do c.online = false end
+end
+
+section("Assistant de configuration")
+do
+  local c = newClient("Novice", { ui = true })
+  local S = c.ns.Setup
+  check(S.needed() and not c.ns.db.setupDone, "premier lancement : l'assistant est à faire")
+  local ok, err = pcall(advance, 6)
+  check(ok, "il s'ouvre tout seul à la connexion" .. (ok and "" or (" : " .. tostring(err))))
+  for step = 1, 3 do
+    ok, err = pcall(S.show, step)
+    check(ok, "étape " .. step .. (ok and "" or (" : " .. tostring(err))))
+  end
+  c.ns.db.settings.language = "EN"
+  ok, err = pcall(S.show, 3)
+  check(ok, "assistant en anglais" .. (ok and "" or (" : " .. tostring(err))))
+  c.ns.db.settings.language = nil
+  S.refresh()
+  -- the cards: a click chooses at once
+  local clicked = 0
+  for _, f in ipairs(c.frames) do
+    local t = rawget(f, "title")
+    if t and type(t) == "table" and rawget(t, "text") == c.ns.T("ROLE_buyer") and f.scripts.OnClick then
+      f.scripts.OnClick(f); clicked = clicked + 1
+    end
+  end
+  check(clicked == 1 and c.ns.role() == "buyer", "carte « Acheteur » : le rôle est choisi")
+  for _, f in ipairs(c.frames) do
+    local t = rawget(f, "title")
+    if t and type(t) == "table" and rawget(t, "text") == c.ns.T("SETUP_ADDON", c.ns.Channel.name()) and f.scripts.OnClick then
+      f.scripts.OnClick(f)
+    end
+  end
+  advance(2)
+  check(c.ns.db.settings.publishTo == "addon" and c.ns.Channel.id() ~= nil, "carte « Canal de l'addon » : choisi et rejoint")
+  ok, err = pcall(S.finish)
+  check(ok and c.ns.db.setupDone and not S.needed(), "Terminer : l'assistant ne revient plus" .. (ok and "" or (" : " .. tostring(err))))
+  -- a character that never chose: closing keeps "both"
+  local d = newClient("Presse", { ui = true })
+  d.ns.Setup.done()
+  check(d.ns.char.role == "both" and not d.ns.Setup.needed(), "fermé sans choisir : les deux")
+  ok, err = pcall(d.env.SlashCmdList.FOREVERCRAFTORDER, "assistant")
+  check(ok, "/fco assistant" .. (ok and "" or (" : " .. tostring(err))))
+  ok, err = pcall(d.ns.Options.refresh)
+  check(ok, "options avec le rôle" .. (ok and "" or (" : " .. tostring(err))))
+  c.online = false; d.online = false
+end
+
 section("Toutes les clés existent dans les deux langues")
 do
   local L = alice.ns._LOCALES
@@ -1749,7 +1928,7 @@ do
   check(#missing == 0, "aucune clé manquante " .. table.concat(missing, " "))
   -- every T("KEY") used in the code exists
   local used = {}
-  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "Theme.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua", "Offers.lua" }) do
+  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "Theme.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua", "Offers.lua", "Artisans.lua", "Setup.lua" }) do
     local fh = assert(io.open(ADDON_DIR .. "/" .. file))
     local src = fh:read("*a"); fh:close()
     for key in src:gmatch("T%(\"([%w_]+)\"[,%)]") do used[key] = file end -- not "TAB_" .. t

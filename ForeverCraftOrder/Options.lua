@@ -1,4 +1,4 @@
--- ForeverCraftOrder - Options: language, where orders are posted, the addon channel.
+-- ForeverCraftOrder - Options: language, role, where orders are posted, the addon channel.
 -- The panel is registered in the game's options (Esc > Options > AddOns); on a client
 -- without that API it opens as a window of its own.
 local ADDON, ns = ...
@@ -67,6 +67,13 @@ function Options.refresh()
     c.label:SetText(ns.LANGUAGE_NAMES[code])
     c:SetChecked(ns.lang() == code)
   end
+
+  w.roleLabel:SetText(T("O_ROLE"))
+  for role, c in pairs(w.role) do
+    c.label:SetText(T("ROLE_" .. role))
+    c:SetChecked(ns.role() == role)
+  end
+  w.setup:SetText(T("O_SETUP"))
 
   w.pubLabel:SetText(T("O_PUBLISH"))
   w.trade.label:SetText(T("O_TRADE"))
@@ -146,11 +153,30 @@ local function build(parent)
     w.lang[code].label:SetWidth(110)
   end
 
+  -- what this character comes for
+  w.roleLabel = label(panel, "GameFontNormal")
+  w.roleLabel:SetPoint("TOPLEFT", 16, -106)
+  w.role = {}
+  for i, role in ipairs({ "crafter", "buyer", "both" }) do
+    w.role[role] = check(panel, 24 + (i - 1) * 190, -124, function()
+      if ns.char then ns.char.role = role end
+    end)
+    w.role[role].label:SetWidth(150)
+  end
+
+  -- the setup assistant, again
+  w.setup = button(panel, 200, function()
+    if SettingsPanel and SettingsPanel:IsShown() then pcall(HideUIPanel, SettingsPanel) end
+    if standalone then standalone:Hide() end
+    if ns.Setup then ns.Setup.show(1) end
+  end)
+  w.setup:SetPoint("TOPRIGHT", -16, -14)
+
   -- where orders are posted
   w.pubLabel = label(panel, "GameFontNormal")
-  w.pubLabel:SetPoint("TOPLEFT", 16, -106)
-  w.trade = check(panel, 24, -124, function() s.publishTo = "trade" end)
-  w.addon = check(panel, 24, -148, function()
+  w.pubLabel:SetPoint("TOPLEFT", 16, -160)
+  w.trade = check(panel, 24, -178, function() s.publishTo = "trade" end)
+  w.addon = check(panel, 24, -202, function()
     s.publishTo = "addon"
     ns.Channel.join()
     refreshSoon()
@@ -158,10 +184,10 @@ local function build(parent)
 
   -- the addon channel
   w.chLabel = label(panel, "GameFontNormal")
-  w.chLabel:SetPoint("TOPLEFT", 16, -184)
+  w.chLabel:SetPoint("TOPLEFT", 16, -238)
   w.chName = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
   w.chName:SetSize(190, 20)
-  w.chName:SetPoint("TOPLEFT", 30, -204)
+  w.chName:SetPoint("TOPLEFT", 30, -258)
   w.chName:SetAutoFocus(false)
   w.chName:SetMaxLetters(30)
   w.chName:SetScript("OnEscapePressed", function(self) self:ClearFocus(); Options.refresh() end)
@@ -189,12 +215,12 @@ local function build(parent)
   w.join:SetPoint("LEFT", w.rename, "RIGHT", 6, 0)
   w.chStatus = label(panel, "GameFontHighlightSmall")
   w.chStatus:SetPoint("LEFT", w.join, "RIGHT", 10, 0)
-  w.auto = check(panel, 24, -232, function(self) s.autoJoin = self:GetChecked() and true or false end)
+  w.auto = check(panel, 24, -286, function(self) s.autoJoin = self:GetChecked() and true or false end)
 
   -- display
-  w.hide = check(panel, 24, -270, function(self) s.hideChatLines = self:GetChecked() and true or false end)
-  w.sound = check(panel, 24, -296, function(self) s.sound = self:GetChecked() and true or false end)
-  w.minimap = check(panel, 24, -322, function(self)
+  w.hide = check(panel, 24, -324, function(self) s.hideChatLines = self:GetChecked() and true or false end)
+  w.sound = check(panel, 24, -350, function(self) s.sound = self:GetChecked() and true or false end)
+  w.minimap = check(panel, 24, -376, function(self)
     s.minimapHide = not self:GetChecked()
     ns.Minimap.refresh()
   end)
@@ -203,14 +229,14 @@ local function build(parent)
     for i, v in ipairs(EXPIRES) do if v == s.expireMinutes then idx = i end end
     s.expireMinutes = EXPIRES[idx % #EXPIRES + 1]
   end)
-  w.expire:SetPoint("TOPLEFT", 26, -356)
+  w.expire:SetPoint("TOPLEFT", 26, -410)
 
   -- the posted message
   w.tplLabel = label(panel, "GameFontNormal")
-  w.tplLabel:SetPoint("TOPLEFT", 16, -394)
+  w.tplLabel:SetPoint("TOPLEFT", 16, -448)
   w.tpl = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
   w.tpl:SetSize(370, 20)
-  w.tpl:SetPoint("TOPLEFT", 30, -414)
+  w.tpl:SetPoint("TOPLEFT", 30, -468)
   w.tpl:SetAutoFocus(false)
   w.tpl:SetMaxLetters(ns.Chat.MAX_TEMPLATE)
   w.tpl:SetScript("OnTextChanged", function(self) Options.preview(self:GetText()) end)
@@ -224,16 +250,16 @@ local function build(parent)
   end)
   w.tplDefault:SetPoint("LEFT", w.tplSave, "RIGHT", 6, 0)
   w.tplPreview = label(panel, "GameFontHighlightSmall")
-  w.tplPreview:SetPoint("TOPLEFT", 26, -440)
+  w.tplPreview:SetPoint("TOPLEFT", 26, -494)
   w.tplPreview:SetWidth(560)
   w.tplPreview:SetWordWrap(true)
   w.tplHelp = label(panel, "GameFontDisableSmall")
-  w.tplHelp:SetPoint("TOPLEFT", 26, -472)
+  w.tplHelp:SetPoint("TOPLEFT", 26, -526)
   w.tplHelp:SetWidth(560)
   w.tplHelp:SetWordWrap(true)
 
   w.note = label(panel, "GameFontDisableSmall")
-  w.note:SetPoint("TOPLEFT", 16, -514)
+  w.note:SetPoint("TOPLEFT", 16, -568)
   w.note:SetWidth(560)
   w.note:SetWordWrap(true)
 end
@@ -250,7 +276,7 @@ ns.onReady(function()
   end
   -- no game options panel: a window of our own
   standalone = CreateFrame("Frame", "ForeverCraftOrderOptionsWindow", UIParent, "BasicFrameTemplateWithInset")
-  standalone:SetSize(620, 600)
+  standalone:SetSize(620, 660)
   standalone:SetPoint("CENTER")
   standalone:SetFrameStrata("DIALOG")
   standalone:SetMovable(true)

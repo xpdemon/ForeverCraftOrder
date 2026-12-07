@@ -76,7 +76,11 @@ local DUMMY = "Testeur Fictif"
 function Orders.addPeer(name)
   if not name or name == ns.me() or name == DUMMY then return end
   ns.db.peers[name] = ns.now()
-  if syncRun and syncRun.asked[name] == "waiting" then syncRun.asked[name] = "answered" end
+  if syncRun and syncRun.asked[name] == "waiting" then
+    syncRun.asked[name] = "answered"
+    -- it runs the addon: it learns our professions too (see Artisans.lua)
+    if ns.Artisans then ns.Artisans.sendProfile(name) end
+  end
 end
 
 -- ---------------------------------------------------------------------------
@@ -190,7 +194,7 @@ function Orders.onSeen(owner, p, via, postedAt, quiet)
     Orders.addPeer(owner)
     -- the owner posted it again: it is open again, whatever we heard before
     if s.state == "refused" or s.state == "offline" then s.state = nil end
-    if ns.Recipes.canCraft(p.itemID, p.spellID) and GetTime() - lastCraftableNotice > 30 then
+    if ns.role() ~= "buyer" and ns.Recipes.canCraft(p.itemID, p.spellID) and GetTime() - lastCraftableNotice > 30 then
       lastCraftableNotice = GetTime()
       ns.notify(ns.T("NEW_CRAFTABLE", s.link or "?", ns.shortName(owner)))
     end
@@ -536,8 +540,14 @@ ns.Comm.register("S", function(sender, f)
         o.id, o.owner, what, o.qty, o.mats, o.tip, o.postedAt, o.provided or 0), nil, true)
     end
   end
+  if ns.Artisans then ns.Artisans.sendTo(sender) end
   if ns.Crafters then ns.Crafters.sendTo(sender) end
 end)
+
+-- Whether our running sync asked this player (what it relays about others is read only then).
+function Orders.askedBySync(name)
+  return syncRun ~= nil and name ~= nil and syncRun.asked[name] ~= nil
+end
 
 -- "U:<name>:<seen at>:..." the addon users we saw most recently, the asker left out.
 function Orders.gossip(asker)

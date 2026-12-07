@@ -79,6 +79,33 @@ publie comme une commande (Entrée dans le chat), avec son propre code `<FCO+...
   l'artisan (il vient peut-être de l'apprendre).
 - Les offres passent aussi par la synchro. Les versions jusqu'à 0.6 les ignorent.
 
+**Artisans** (onglet) : les utilisateurs de l'addon, leurs métiers et leurs niveaux (« Forge 285/300 ·
+Minage 300/300 »), avec **Chuchoter** et **Inviter**.
+- Les niveaux sont lus dans la liste des compétences du personnage à la connexion, et dans la fenêtre de
+  métier quand elle s'ouvre. Ils voyagent avec la synchro, par identifiant de métier (un client anglais
+  et un client français voient chacun les noms dans leur langue). Chaque joueur transmet aussi ceux des
+  autres qu'il connaît (moins de 7 jours) : la liste se remplit vite, et ce qui est relayé est marqué.
+- Recherche par nom ou par début de métier (« forge », « tailor ») : la liste se trie alors par niveau
+  dans ce métier. Filtre « En ligne seulement ».
+- En ligne ou non : à l'affichage, l'addon demande aux premiers de la liste (12 au plus, pas plus d'une
+  fois toutes les 2 minutes) par un message d'addon privé. Le serveur répond « joueur introuvable » pour
+  un absent (message masqué).
+- Limites : seuls les joueurs dont l'addon a eu des nouvelles (14 jours) apparaissent, et un niveau
+  peut dater de la dernière synchro avec ce joueur.
+
+**Rôle du personnage** : Artisan, Acheteur ou Les deux (par défaut), choisi dans l'assistant ou les
+options.
+- **Acheteur** : pas d'onglets Commandes ni Mes travaux (sauf s'il reste des travaux), le formulaire ne
+  passe que des commandes, pas d'alerte « commande que tu peux réaliser ». Il n'apparaît pas dans la
+  liste des artisans et n'envoie pas sa liste de recettes.
+- **Artisan** : pas d'onglet Offres, le formulaire ne propose que des offres.
+
+**Assistant de configuration** : il s'ouvre tout seul la première fois qu'un personnage se connecte avec
+l'addon (`/fco assistant`, ou bouton « Assistant de configuration » des options, pour le relancer).
+Trois étapes : la langue et le rôle, puis où publier (Commerce ou canal de l'addon, qu'on peut rejoindre
+de là), puis quoi faire ensuite selon le rôle. Chaque choix s'applique tout de suite ; fermer garde les
+choix faits.
+
 **Mises à jour** : chaque message de l'addon porte sa version. Si un autre joueur a une version plus
 récente, l'addon le dit une fois par session (et aux connexions suivantes jusqu'à la mise à jour).
 
@@ -100,6 +127,7 @@ Un canal de discussion personnalisé, `ForeverCraftOrders` par défaut (modifiab
 Échap > Options > AddOns > **Forever Craft Order**, ou bouton **Options** de la fenêtre, ou `/fco options`.
 
 - **Langue** : Français / English (par défaut, la langue du jeu)
+- **Rôle de ce personnage** : Artisan / Acheteur / Les deux ; bouton **Assistant de configuration**
 - **Publier les commandes dans** :
   - le canal **Commerce** : toute la ville, y compris les joueurs sans l'addon (uniquement en ville) ;
   - **uniquement le canal de l'addon** : les utilisateurs de l'addon, où qu'ils soient.
@@ -125,6 +153,7 @@ n'existe que dans le tag git et le packager l'écrit dans le `.toc` publié.
 - `/fco` (ou `/commandes`) : ouvre la fenêtre — aussi avec le bouton de la minimap et le menu des addons
 - `/fco nouvelle` (ou `/fco new`) : ouvre directement l'onglet de commande
 - `/fco options` : réglages
+- `/fco assistant` (ou `/fco setup`) : relance l'assistant de configuration
 - `/fco sync` : redemande les commandes connues aux autres utilisateurs
 - `/fco minimap` : affiche ou cache le bouton de la minimap
 - `/fco test` / `/fco test stop` : mode test avec un seul compte (voir plus bas)

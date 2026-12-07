@@ -1,8 +1,11 @@
--- ForeverCraftOrder - UI: one window, four tabs.
---   board   other players' open orders (accept, whisper)
---   offers  other crafters' offers (whisper)
---   mine    the form (an order, or an offer of ours) and this character's orders and offers
---   jobs    orders this character accepted (a click opens the recipe; Delivered closes it)
+-- ForeverCraftOrder - UI: one window, five tabs.
+--   board    other players' open orders (accept, whisper)
+--   offers   other crafters' offers (whisper)
+--   mine     the form (an order, or an offer of ours) and this character's orders and offers
+--   jobs     orders this character accepted (a click opens the recipe; Delivered closes it)
+--   artisans the addon's users, their professions and levels (whisper, invite)
+-- The character's role hides what it does not use (ns.role): a buyer has no board nor jobs
+-- (unless jobs are left) and posts only orders; a crafter has no offers tab and posts only offers.
 -- Every text is set in UI.refresh, so a language change shows at once. Look: Theme.lua.
 local ADDON, ns = ...
 
@@ -12,8 +15,8 @@ ns.UI = UI
 local T = function(...) return ns.T(...) end
 local W, H, ROW_H = 660, 580, 48
 local frame, scroll, content, emptyText, statusText, title, optionsButton
-local TABS = { "board", "offers", "mine", "jobs" }
-local LIST_TOP = { board = -126, offers = -126, mine = -302, jobs = -92 }
+local TABS = { "board", "offers", "mine", "jobs", "artisans" }
+local LIST_TOP = { board = -126, offers = -126, mine = -302, jobs = -92, artisans = -126 }
 local ROWS = { -12, -44, -76, -108, -140 }   -- the form's lines (centres)
 local MAX_REAGENTS = 8
 local MAX_BUTTONS = 4
@@ -208,6 +211,12 @@ local function getRow(i)
   end
   r:EnableMouse(true)
   r:SetScript("OnEnter", function(self)
+    if self.tip then
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      self.tip()
+      GameTooltip:Show()
+      return
+    end
     if not (self.itemID or self.spellID) then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     if self.spellID then GameTooltip:SetSpellByID(self.spellID) else GameTooltip:SetItemByID(self.itemID) end
@@ -233,15 +242,18 @@ local function getRow(i)
 end
 
 -- d = { itemID or spellID, name, detail, meta, actions = { {label, fn, disabled}, ... } (right to left),
---       job = the order to make, when a click opens its recipe }
+--       job = the order to make, when a click opens its recipe;
+--       icon and tip (a function filling the tooltip): for a row that is not a craft;
+--       wide: the texts take all the room the buttons leave }
 local function setRow(r, d)
-  r.itemID, r.spellID, r.order, r.job = d.itemID, d.spellID, d.order, d.job
+  r.itemID, r.spellID, r.order, r.job, r.tip = d.itemID, d.spellID, d.order, d.job, d.tip or false
   -- four buttons: narrower, and the texts make room
   local bw = #d.actions >= 4 and 74 or 84
   local n = #d.actions
-  local textW = math.min(300, W - 44 - 60 - n * bw - (n - 1) * 6 - 16)
+  local room = W - 44 - 60 - n * bw - (n - 1) * 6 - 16
+  local textW = d.wide and room or math.min(300, room)
   for _, fs in ipairs({ r.name, r.detail, r.meta }) do fs:SetWidth(textW) end
-  r.icon:SetTexture(ns.craftIcon(d))
+  r.icon:SetTexture(d.icon or ns.craftIcon(d))
   r.name:SetText(ink(d.name))
   r.detail:SetText(ink(d.detail))
   r.meta:SetText(ink(d.meta))
@@ -401,7 +413,77 @@ local function jobsData()
   return out, T("EMPTY_JOBS")
 end
 
-local DATA = { board = boardData, offers = offersData, mine = mineData, jobs = jobsData }
+local ONLINE_TEXT = { online = "|cff40ff40%s|r", offline = "|cff888888%s|r", asking = "|cff8a93ad%s|r" }
+local ONLINE_KEY = { online = "ART_ONLINE", offline = "ART_OFFLINE", asking = "ART_ASKING" }
+
+local function onlineText(state)
+  return state and ONLINE_TEXT[state]:format(T(ONLINE_KEY[state])) or ""
+end
+
+-- Tooltip of a player: each profession and its level, what we know of them and since when.
+local function artisanTip(e, focus)
+  return function()
+    local A = ns.Artisans
+    GameTooltip:SetText(ns.shortName(e.name))
+    for _, id in ipairs(A.sorted(e.skills, focus)) do
+      local s = e.skills[id]
+      GameTooltip:AddDoubleLine(A.skillName(id), s[1] .. " / " .. s[2], 1, 1, 1, 1, 0.82, 0)
+    end
+    GameTooltip:AddLine(" ")
+    local c = ns.db.crafters and ns.db.crafters[e.name]
+    local n = 0
+    for _ in pairs(c and c.keys or {}) do n = n + 1 end
+    if n > 0 then GameTooltip:AddLine(T("ART_RECIPES", n), 0.8, 0.8, 0.8) end
+    GameTooltip:AddLine(T(e.relay and "ART_NEWS_RELAY" or "ART_NEWS", ns.ageText(e.at)), 0.6, 0.64, 0.75, true)
+    local state = A.onlineState(e.name)
+    if state then GameTooltip:AddLine(onlineText(state)) end
+  end
+end
+
+local function artisansData()
+  local A = ns.Artisans
+  local query = form.search and form.search:GetText() or ""
+  local list, focus = A.search(query, ns.db.settings.onlyOnline)
+  local out, names = {}, {}
+  for _, e in ipairs(list) do
+    local name = e.name
+    local state = A.onlineState(name)
+    local top = A.sorted(e.skills, focus)[1]
+    local meta = T(e.relay and "ART_NEWS_RELAY" or "ART_NEWS", ns.ageText(e.at))
+    if state then meta = onlineText(state) .. " · " .. meta end
+    out[#out + 1] = {
+      icon = A.skillIcon(top), tip = artisanTip(e, focus), wide = true,
+      name = ns.shortName(name), detail = A.skillsText(e.skills, focus), meta = meta,
+      actions = {
+        { label = T("WHISPER"), fn = function() whisper(name) end },
+        { label = T("INVITE"), fn = function() invite(name) end },
+      },
+    }
+    names[#names + 1] = name
+  end
+  A.ping(names) -- the first ones not asked lately: are they online?
+  local empty = "EMPTY_ARTISANS"
+  if #A.list() > 0 then empty = query:find("%S") and "EMPTY_ARTISANS_MATCH" or "EMPTY_ARTISANS_ONLINE" end
+  return out, T(empty)
+end
+
+local DATA = { board = boardData, offers = offersData, mine = mineData, jobs = jobsData, artisans = artisansData }
+
+-- Whether the tab is shown for this character's role (a tab with work left stays).
+local function tabShown(t)
+  local role = ns.role()
+  if t == "board" then return role ~= "buyer" end
+  if t == "jobs" then return role ~= "buyer" or #ns.Orders.jobs() > 0 end
+  if t == "offers" then return role ~= "crafter" end
+  return true
+end
+
+-- The form's modes for this role: orders, offers, or both.
+local function modeAllowed(mode)
+  local role = ns.role()
+  if mode == "offer" then return role ~= "buyer" end
+  return role ~= "crafter"
+end
 
 -- ---------------------------------------------------------------------------
 -- order form (mine)
@@ -475,11 +557,19 @@ local function offerInfo(craft)
 end
 
 local function refreshForm()
+  if not modeAllowed(formMode) then formMode = formMode == "offer" and "order" or "offer" end
   refreshReagents()
   local offer = formMode == "offer"
   Th.setChip(form.modeOrder, T("MODE_ORDER"), not offer)
   Th.setChip(form.modeOffer, T("MODE_OFFER"), offer)
-  chain({ form.modeOrder, form.modeOffer })
+  form.modeOrder:SetShown(modeAllowed("order"))
+  form.modeOffer:SetShown(modeAllowed("offer"))
+  if modeAllowed("order") then
+    chain({ form.modeOrder, form.modeOffer })
+  else
+    form.modeOffer:ClearAllPoints()
+    form.modeOffer:SetPoint("LEFT", 0, 0)
+  end
   form.l1:SetText(label("F_ITEM"))
   form.l2:SetText(label(offer and "F_PRICE" or "F_QTY"))
   form.l3:SetText(label("F_TIP"))
@@ -737,6 +827,23 @@ local function build()
   form.sync:SetPoint("RIGHT", 0, 0)
   form.sync:SetScript("OnClick", clicked(function() ns.Orders.requestSync(true) end))
 
+  -- artisans: a search (a name or a profession), online only, sync
+  form.artBar = CreateFrame("Frame", nil, frame)
+  form.artBar:SetPoint("TOPLEFT", 18, -92)
+  form.artBar:SetPoint("TOPRIGHT", -18, -92)
+  form.artBar:SetHeight(24)
+  form.search = Th.input(form.artBar, 220)
+  form.search:SetPoint("LEFT", 0, 0)
+  form.search:HookScript("OnTextChanged", function() UI.refresh() end)
+  form.online = Th.chip(form.artBar, clicked(function()
+    ns.db.settings.onlyOnline = not ns.db.settings.onlyOnline
+    UI.refresh()
+  end))
+  form.online:SetPoint("LEFT", form.search, "RIGHT", 10, 0)
+  form.artSync = Th.button(form.artBar, 120, nil, "secondary")
+  form.artSync:SetPoint("RIGHT", 0, 0)
+  form.artSync:SetScript("OnClick", clicked(function() ns.Orders.requestSync(true) end))
+
   buildForm()
 
   scroll, content = Th.scroll(frame)
@@ -758,7 +865,7 @@ end
 
 function UI.refresh()
   if not (frame and frame:IsShown() and ns.char) then return end
-  if current ~= "mine" then ns.Orders.verifyBoard() end -- answers come back through ns.refresh
+  if current ~= "mine" and current ~= "artisans" then ns.Orders.verifyBoard() end -- answers come back through ns.refresh
   if current == "offers" then ns.Offers.verifyBoard() end
 
   title:SetText(T("TITLE"))
@@ -767,11 +874,30 @@ function UI.refresh()
   if current == "offers" then Th.setChip(form.only, T("ONLY_READY"), s.onlyReady and true or false)
   else Th.setChip(form.only, T("ONLY_CRAFTABLE"), s.onlyCraftable and true or false) end
   form.sync:SetText(T("SYNC"))
+  form.artSync:SetText(T("SYNC"))
+  form.search.hint:SetText(T("ART_SEARCH_HINT"))
+  Th.setChip(form.online, T("ART_ONLY_ONLINE"), s.onlyOnline and true or false)
 
+  -- the tabs this role uses, side by side; the open one may have gone
+  if not tabShown(current) then
+    for _, t in ipairs(TABS) do if tabShown(t) then current = t; break end end
+  end
   local counts = { board = #ns.Orders.board(), offers = #ns.Offers.board(),
-    mine = #ns.Orders.ownList() + ns.Offers.count(), jobs = #ns.Orders.jobs() }
-  for t, b in pairs(tabButtons) do Th.setTab(b, T("TAB_" .. t), counts[t], t == current) end
+    mine = #ns.Orders.ownList() + ns.Offers.count(), jobs = #ns.Orders.jobs(), artisans = #ns.Artisans.list() }
+  local prev
+  for _, t in ipairs(TABS) do
+    local b = tabButtons[t]
+    local shown = tabShown(t)
+    b:SetShown(shown)
+    if shown then
+      Th.setTab(b, T("TAB_" .. t), counts[t], t == current)
+      b:ClearAllPoints()
+      if prev then b:SetPoint("LEFT", prev, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", 14, -50) end
+      prev = b
+    end
+  end
 
+  form.artBar:SetShown(current == "artisans")
   form.board:SetShown(current == "board" or current == "offers")
   form.modeBar:SetShown(current == "mine")
   form.panel:SetShown(current == "mine")
@@ -798,6 +924,11 @@ function UI.refresh()
     status = T("STATUS_OFFERS", ns.Offers.count(), ns.MAX_OFFERS, ns.db.settings.expireMinutes)
   elseif current == "mine" then
     status = T("STATUS_MINE", #ns.Orders.ownList(), ns.MAX_OWN, ns.db.settings.expireMinutes)
+  elseif current == "artisans" then
+    local mine = ns.Artisans.myProfile()
+    if ns.role() == "buyer" then status = T("ART_STATUS_BUYER")
+    elseif mine ~= "" then status = T("ART_STATUS_MINE", ns.Artisans.skillsText(ns.Artisans.decode(mine)))
+    else status = T("ART_STATUS_NONE") end
   else
     local profs = ns.Recipes.professions()
     status = #profs > 0 and T("STATUS_PROFS", table.concat(profs, ", ")) or T("STATUS_NOPROF")
@@ -828,6 +959,8 @@ end
 
 function UI.formMode() return formMode end
 
+function UI.currentTab() return current end
+
 function UI.formItemText() return form.item and form.item:GetText() or "" end
 
 -- Mats choice in the form: none, all, or some (then the reagents say which).
@@ -852,7 +985,7 @@ end
 
 function UI.formMats() return matsMode, provided end
 
--- Opens the window on a tab ("board", "mine" or "jobs").
+-- Opens the window on a tab ("board", "offers", "mine", "jobs" or "artisans").
 function UI.show(tab)
   ns.Channel.maybeAutoJoin()
   if not frame then build() end

@@ -65,6 +65,7 @@ local function myKeys()
 end
 
 function Crafters.sendTo(target)
+  if ns.role() == "buyer" then return end -- a buyer is not listed as a crafter
   local keys = myKeys()
   if #keys == 0 then return end
   local part, len, first = {}, 0, true
