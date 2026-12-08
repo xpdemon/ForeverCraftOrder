@@ -29,12 +29,14 @@ local RIGHT_W = 130         -- crafters column
 local OFFER_W = 76          -- the Offer button, on the recipes this character knows
 local Th = ns.Theme
 local frame, search, scroll, content, emptyText, countText, loadText, title, headName, headWho, mineChip, usableChip
+local crafterChip
 local profButtons, rows, heads = {}, {}, {}
 local folded = {}           -- [category key] = true (folded) / false (open), as clicked; else see FIT
 local FIT = MAX_ROWS        -- a list this long or shorter opens with every category unfolded
 local SUB_FIT = 30          -- a category with more recipes than this opens with its slots folded
 local selected = 0          -- index in ns.CATALOG, 0 = every profession
 local onlyMine = false      -- only the recipes this character knows
+local crafter = nil         -- only the recipes this player is known to make (the Artisans tab)
 local pickMode = "order"    -- a click on a row: order it, or offer it ("offer": opened from the offer form)
 local requested = {}        -- item IDs whose data was asked from the server
 local REQUESTS = 60         -- new item requests per refresh (the next ones come as names arrive)
@@ -165,8 +167,10 @@ function Browse.usable(itemID, spellID)
   return true
 end
 
--- With "my recipes" on, only what this character knows; with "usable by me", what it can use.
+-- With "my recipes" on, only what this character knows; with "usable by me", what it can use;
+-- opened on a player's recipes, only what they make.
 local function shown(itemID, spellID)
+  if crafter and ns.Crafters.knows(crafter, itemID, spellID) ~= true then return false end
   if onlyMine and ns.Recipes.canCraft(itemID, spellID) ~= true then return false end
   if ns.db and ns.db.settings.catalogUsable and not Browse.usable(itemID, spellID) then return false end
   return true
@@ -505,7 +509,7 @@ end
 
 local function profCount(i)
   local p = ns.CATALOG[i]
-  if not onlyMine and not ns.db.settings.catalogUsable then return #p.items + #p.enchants end
+  if not onlyMine and not crafter and not ns.db.settings.catalogUsable then return #p.items + #p.enchants end
   local n = 0
   for _, id in ipairs(p.items) do if shown(id) then n = n + 1 end end
   for _, id in ipairs(p.enchants) do if shown(nil, id) then n = n + 1 end end
@@ -538,7 +542,8 @@ end
 
 function Browse.refresh()
   if not (frame and frame:IsShown()) then return end
-  title:SetText(T(pickMode == "offer" and "CAT_TITLE_OFFER" or "CAT_TITLE"))
+  if crafter then title:SetText(T("CAT_TITLE_CRAFTER", ns.shortName(crafter)))
+  else title:SetText(T(pickMode == "offer" and "CAT_TITLE_OFFER" or "CAT_TITLE")) end
   local total, counts = 0, {}
   for i in ipairs(ns.CATALOG) do
     counts[i] = profCount(i)
@@ -553,6 +558,11 @@ function Browse.refresh()
   end
   search.hint:SetText(T("CAT_SEARCH_HINT"))
   Th.setChip(mineChip, T("CAT_MINE"), onlyMine)
+  mineChip:SetShown(not crafter)
+  if crafter then Th.setChip(crafterChip, T("CAT_CRAFTER_CHIP", ns.shortName(crafter)), true) end
+  crafterChip:SetShown(crafter ~= nil)
+  usableChip:ClearAllPoints()
+  usableChip:SetPoint("LEFT", crafter and crafterChip or mineChip, "RIGHT", 6, 0)
   Th.setChip(usableChip, T("CAT_USABLE"), ns.db.settings.catalogUsable and true or false)
   headName:SetText(T("CAT_HEAD_RECIPE"))
   headWho:SetText(T("CAT_HEAD_WHO"))
@@ -582,9 +592,10 @@ function Browse.refresh()
   content:SetHeight(math.max(10, y))
   Th.updateScroll(scroll)
   local empty = "CAT_EMPTY"
-  if onlyMine then empty = ns.Recipes.canCraft(nil, nil) == nil and "CAT_EMPTY_NOPROF" or "CAT_EMPTY_MINE"
+  if crafter then empty = "CAT_EMPTY_CRAFTER"
+  elseif onlyMine then empty = ns.Recipes.canCraft(nil, nil) == nil and "CAT_EMPTY_NOPROF" or "CAT_EMPTY_MINE"
   elseif ns.db.settings.catalogUsable then empty = "CAT_EMPTY_USABLE" end
-  emptyText:SetText(#list == 0 and T(empty) or "")
+  emptyText:SetText(#list == 0 and T(empty, crafter and ns.shortName(crafter) or nil) or "")
   countText:SetText(cut and T("CAT_MORE", #list) or T("CAT_COUNT", #list))
   loadText:SetText(loading > 0 and T("CAT_LOADING", loading) or "")
 end
@@ -629,6 +640,20 @@ local function build()
     Browse.refresh()
   end)
   mineChip:SetPoint("LEFT", search, "RIGHT", 10, 0)
+  -- opened on a player's recipes: their name, a click shows every recipe again
+  crafterChip = Th.chip(frame, function()
+    crafter = nil
+    Th.scrollTop(scroll)
+    Browse.refresh()
+  end)
+  crafterChip:SetPoint("LEFT", search, "RIGHT", 10, 0)
+  crafterChip:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:SetText(T("CAT_CRAFTER_CHIP", ns.shortName(crafter or "")))
+    GameTooltip:AddLine(T("CAT_CRAFTER_TT"), 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  crafterChip:SetScript("OnLeave", function() GameTooltip:Hide() end)
   usableChip = Th.chip(frame, function()
     ns.db.settings.catalogUsable = not ns.db.settings.catalogUsable
     Th.scrollTop(scroll)
@@ -672,6 +697,7 @@ end
 local function setMode(mode)
   pickMode = mode == "offer" and "offer" or "order"
   if mode then onlyMine = mode == "offer" end
+  crafter = nil
 end
 
 function Browse.toggle(mode)
@@ -687,5 +713,26 @@ function Browse.show(mode)
   Browse.refresh()
 end
 
+-- The recipes this player is known to make, by profession (Artisans tab): the profession
+-- given if they have recipes in it, else the one where they have the most.
+function Browse.showCrafter(name, skillLine)
+  if not frame then build() end
+  setMode("order")
+  onlyMine, crafter = false, name
+  local best, bestN = 0, 0
+  for i, p in ipairs(ns.CATALOG or {}) do
+    local n = profCount(i)
+    if n > 0 and p.skillLine == skillLine then best, bestN = i, math.huge end
+    if n > bestN then best, bestN = i, n end
+  end
+  selected = best
+  search:SetText("")
+  Th.scrollTop(scroll)
+  frame:Show()
+  Browse.refresh()
+end
+
 -- Whether only this character's recipes are listed (for the tests).
 function Browse.onlyMine() return onlyMine end
+function Browse.crafter() return crafter end
+function Browse.selected() return selected end

@@ -420,6 +420,19 @@ local function onlineText(state)
   return state and ONLINE_TEXT[state]:format(T(ONLINE_KEY[state])) or ""
 end
 
+-- Where a player's recipe list stands: the tooltip's line, the button's label.
+local RECIPE_TIP = { asking = "ART_RECIPES_ASKING", offline = "ART_RECIPES_OFFLINE", none = "ART_RECIPES_NONE",
+                     missing = "ART_RECIPES_MISSING" }
+local RECIPE_BTN = { known = "ART_BTN_RECIPES", asking = "ART_BTN_ASKING", offline = "ART_BTN_RECIPES",
+                     none = "ART_BTN_RETRY", missing = "ART_BTN_ASK" }
+
+-- The Recipes button: opens the catalog on their recipes, or asks for them first.
+local function recipesAction(name, skill)
+  local rs = ns.Artisans.recipeState(name) or "missing"
+  return { label = T(RECIPE_BTN[rs]), disabled = rs == "asking" or rs == "offline",
+           fn = function() ns.Artisans.showRecipes(name, skill) end }
+end
+
 -- Tooltip of a player: each profession and its level, what we know of them and since when.
 local function artisanTip(e, focus)
   return function()
@@ -430,10 +443,11 @@ local function artisanTip(e, focus)
       GameTooltip:AddDoubleLine(A.skillName(id), s[1] .. " / " .. s[2], 1, 1, 1, 1, 0.82, 0)
     end
     GameTooltip:AddLine(" ")
-    local c = ns.db.crafters and ns.db.crafters[e.name]
-    local n = 0
-    for _ in pairs(c and c.keys or {}) do n = n + 1 end
-    if n > 0 then GameTooltip:AddLine(T("ART_RECIPES", n), 0.8, 0.8, 0.8) end
+    if A.crafts(e.skills) then
+      local rs = A.recipeState(e.name)
+      if rs == "known" then GameTooltip:AddLine(T("ART_RECIPES", ns.Crafters.count(e.name)), 0.8, 0.8, 0.8)
+      else GameTooltip:AddLine(T(RECIPE_TIP[rs or "missing"]), 0.8, 0.8, 0.8, true) end
+    end
     GameTooltip:AddLine(T(e.relay and "ART_NEWS_RELAY" or "ART_NEWS", ns.ageText(e.at)), 0.6, 0.64, 0.75, true)
     local state = A.onlineState(e.name)
     if state then GameTooltip:AddLine(onlineText(state)) end
@@ -459,6 +473,10 @@ local function artisansData()
         { label = T("INVITE"), fn = function() invite(name) end },
       },
     }
+    if A.crafts(e.skills) then
+      local actions = out[#out].actions
+      actions[#actions + 1] = recipesAction(name, A.firstCraft(A.sorted(e.skills, focus)))
+    end
     names[#names + 1] = name
   end
   A.ping(names) -- the first ones not asked lately: are they online?
@@ -960,6 +978,7 @@ end
 function UI.formMode() return formMode end
 
 function UI.currentTab() return current end
+function UI.isShown() return frame ~= nil and frame:IsShown() end
 
 function UI.formItemText() return form.item and form.item:GetText() or "" end
 

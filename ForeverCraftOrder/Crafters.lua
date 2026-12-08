@@ -94,6 +94,7 @@ ns.Comm.register("W", function(sender, f)
     if k then c.keys[k] = true end
   end
   if ns.Browse then ns.Browse.refreshSoon() end
+  if ns.Artisans then ns.Artisans.gotRecipes(sender) end
   ns.refresh() -- the offers this list backs
 end)
 
@@ -111,6 +112,15 @@ function Crafters.knows(name, itemID, spellID)
   if not c or ns.now() - (c.at or 0) > KEEP then return nil end
   local k = ns.Recipes.key(itemID, spellID)
   return k ~= nil and c.keys[k] == true
+end
+
+-- How many recipes this player is known to make (0: no list from them, or too old).
+function Crafters.count(name)
+  local c = ns.db and crafters()[name]
+  if not c or ns.now() - (c.at or 0) > KEEP then return 0 end
+  local n = 0
+  for _ in pairs(c.keys) do n = n + 1 end
+  return n
 end
 
 -- Names of the players known to make it: others first (newest first), then our own

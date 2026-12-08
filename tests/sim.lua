@@ -1873,6 +1873,72 @@ do
   for _, c in ipairs({ smith, buyer, third }) do c.online = false end
 end
 
+section("Artisans : voir les recettes d'un joueur")
+do
+  local recipes = { { name = "Pierres", kind = "header" }, { name = "Pierre", kind = "easy", item = 2862 },
+                    { name = "Bracelets", kind = "optimal", enchant = 7418 } }
+  local ench = newClient("Enchanteur", { classicRecipes = recipes, profession = "Forge" })
+  fire(ench, "TRADE_SKILL_SHOW"); advance(1)
+  ench.ns.char.skills = { [164] = { 100, 150 }, [333] = { 120, 150 }, [182] = { 150, 150 } }
+  -- known only through another player: levels, no recipe list
+  local viewer = newClient("Curieux", { ui = true })
+  local A, B = viewer.ns.Artisans, viewer.ns.Browse
+  viewer.ns.db.artisans[ench.full] = { at = W.server - 60, relay = true, skills = ench.ns.char.skills }
+  check(A.recipeState(ench.full) == nil and A.crafts(ench.ns.char.skills), "relayé : pas encore de liste de recettes")
+  check(not A.crafts({ [182] = { 100, 150 }, [393] = { 50, 75 } }), "récolte seulement : pas de bouton Recettes")
+  check(A.firstCraft(A.sorted({ [182] = { 150, 150 }, [164] = { 10, 75 } })) == 164, "le premier métier qui fabrique")
+  local ok, err = pcall(viewer.ns.UI.show, "artisans")
+  check(ok, "onglet Artisans" .. (ok and "" or (" : " .. tostring(err))))
+  local function button(label)
+    for _, f in ipairs(viewer.frames) do
+      if rawget(f, "text") == label and f.scripts.OnClick then return f end
+    end
+  end
+  local ask = button(viewer.ns.T("ART_BTN_ASK"))
+  check(ask ~= nil, "bouton « Demander » sur sa ligne")
+  ok, err = pcall(ask.scripts.OnClick, ask)
+  check(ok and A.recipeState(ench.full) == "asking", "un clic lui demande sa liste" .. (ok and "" or (" : " .. tostring(err))))
+  viewer.ns.UI.refresh()
+  check(button(viewer.ns.T("ART_BTN_ASKING")) ~= nil, "le bouton attend la réponse")
+  advance(6)
+  check(A.recipeState(ench.full) == "known" and viewer.ns.Crafters.count(ench.full) == 2, "sa liste est arrivée (2 recettes)")
+  check(B.crafter() == ench.full, "le catalogue s'ouvre sur ses recettes")
+  local sel = viewer.ns.CATALOG[B.selected()]
+  check(sel and sel.skillLine == 333, "sur son meilleur métier qui fabrique : Enchantement")
+  local list = B.results("")
+  check(#list == 1 and list[1].spellID == 7418, "seulement ce qu'il sait faire dans ce métier")
+  B.showCrafter(ench.full, 164)
+  list = B.results("")
+  check(viewer.ns.CATALOG[B.selected()].skillLine == 164 and #list == 1 and list[1].itemID == 2862, "Forge : la Pierre à aiguiser")
+  local chip
+  for _, f in ipairs(viewer.frames) do
+    if rawget(f, "label") and f.label.text == viewer.ns.T("CAT_CRAFTER_CHIP", ench.name) then chip = f end
+  end
+  ok, err = pcall(chip and chip.scripts.OnClick or error, chip)
+  check(ok and B.crafter() == nil and #B.results("") > 100, "un clic sur son nom : tout le catalogue" .. (ok and "" or (" : " .. tostring(err))))
+  viewer.ns.UI.refresh()
+  check(button(viewer.ns.T("ART_BTN_RECIPES")) ~= nil, "le bouton devient « Recettes »")
+  B.showCrafter(ench.full, 164)
+  B.show()
+  check(B.crafter() == nil, "le bouton Catalogue rouvre tout le catalogue")
+
+  -- offline: the server says so, the button waits for them
+  local absent = newClient("Absent", {})
+  absent.online = false
+  A.askRecipes(absent.full, 164)
+  advance(5)
+  check(A.recipeState(absent.full) == "offline", "hors ligne : la demande attendra")
+  A.heard(absent.full)
+  check(A.recipeState(absent.full) == nil, "de retour en ligne : on peut redemander")
+  -- online, no answer (a buyer sends no list)
+  local mute = newClient("Muet", {})
+  mute.ns.char.role = "buyer"
+  A.askRecipes(mute.full, 164)
+  advance(12)
+  check(A.recipeState(mute.full) == "none", "pas de réponse : « Réessayer »")
+  for _, c in ipairs({ ench, viewer, mute }) do c.online = false end
+end
+
 section("Assistant de configuration")
 do
   local c = newClient("Novice", { ui = true })

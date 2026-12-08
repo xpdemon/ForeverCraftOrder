@@ -10,6 +10,8 @@
 --   skills = <id>.<rank>.<max>,...  in decimal; age in seconds, base 36.
 -- A newer piece of news about a player replaces an older one; a relayed one never replaces
 -- what the player told us later.
+-- Their recipes come with the sync too (W, Crafters.lua). A player known only through
+-- another one is asked for them on a click ("L", the recipe list alone).
 -- Online or not: OQ asks, OA answers. A whisper to someone offline brings the server's
 -- "no player named..." instead (Comm.onOffline); a whisper that left and brought nothing
 -- back reached an online player (even one without the addon). Anyone whose addon message
@@ -27,6 +29,7 @@ local PING_GAP = 120         -- seconds before the same player is asked again
 local PING_MAX = 12          -- players asked at once
 local PING_WAIT = 4          -- seconds after the whisper left: no "no player named", online
 local PING_TRIES = 8         -- checks while the whisper waits in the queue
+local ASK_WAIT = 10          -- seconds for a recipe list asked for to start coming
 
 -- Professions by skill line ID; the icon is the game's own.
 local SKILLS = {
@@ -256,6 +259,7 @@ end)
 -- Online or not
 
 local online = {}   -- [name] = { state = "online"|"offline"|"asking"|nil, at = GetTime() }
+local asks = {}     -- recipe lists asked for: [name] = { state = "asking"|"none"|"offline", skill, at }
 
 local refreshAt
 local function refreshSoon()
@@ -269,6 +273,7 @@ local function setState(name, state)
   local was = o and o.state
   online[name] = { state = state, at = (o and o.at) or GetTime() }
   if state == "online" or state == "offline" then online[name].at = GetTime() end
+  if state == "online" and asks[name] and asks[name].state == "offline" then asks[name] = nil end -- back: ask again
   if was ~= state and ns.db and all()[name] then refreshSoon() end
 end
 
@@ -282,6 +287,8 @@ end
 function Artisans.heard(name) setState(name, "online") end
 
 ns.Comm.onOffline(function(name)
+  local a = asks[name]
+  if a and a.state == "asking" then a.state = "offline" end
   if online[name] or (ns.db and all()[name]) then setState(name, "offline") end
 end)
 
@@ -398,6 +405,69 @@ function Artisans.skillsText(skills, focus)
     parts[#parts + 1] = Artisans.skillName(id) .. " " .. s[1] .. "/" .. s[2]
   end
   return table.concat(parts, " · ")
+end
+
+-- ---------------------------------------------------------------------------
+-- Their recipes
+
+local GATHERING = { [182] = true, [393] = true, [356] = true } -- nothing to make
+
+-- Whether one of these professions makes something (the others only gather).
+function Artisans.crafts(skills)
+  for id in pairs(skills or {}) do
+    if not GATHERING[id] then return true end
+  end
+  return false
+end
+
+-- The first profession that makes something, in this order.
+function Artisans.firstCraft(ids)
+  for _, id in ipairs(ids) do
+    if not GATHERING[id] then return id end
+  end
+  return nil
+end
+
+-- Where this player's recipe list stands: "known", "asking", "offline", "none" (asked, no
+-- answer), or nil (never asked, nothing known).
+function Artisans.recipeState(name)
+  if ns.Crafters.count(name) > 0 then return "known" end
+  local a = asks[name]
+  if a then return a.state end
+  if Artisans.onlineState(name) == "offline" then return "offline" end
+  return nil
+end
+
+-- Asks this player for their recipe list; the catalog opens on it when it comes.
+function Artisans.askRecipes(name, skill)
+  local a = { state = "asking", skill = skill, at = GetTime() }
+  asks[name] = a
+  ns.Comm.send(name, "L")
+  C_Timer.After(ASK_WAIT, function()
+    if asks[name] == a and a.state == "asking" then
+      a.state = "none"
+      refreshSoon()
+    end
+  end)
+  refreshSoon()
+end
+
+-- The catalog on this player's recipes; asks for them first when they are not known yet.
+function Artisans.showRecipes(name, skill)
+  if ns.Crafters.count(name) > 0 then
+    ns.Browse.showCrafter(name, skill)
+  else
+    Artisans.askRecipes(name, skill)
+  end
+end
+
+-- A recipe list came (Crafters.lua): if we were waiting for it, show it.
+function Artisans.gotRecipes(name)
+  local a = asks[name]
+  asks[name] = nil
+  if a and a.state == "asking" and ns.UI and ns.UI.isShown() and ns.UI.currentTab() == "artisans" then
+    ns.Browse.showCrafter(name, a.skill)
+  end
 end
 
 function Artisans.cleanup()

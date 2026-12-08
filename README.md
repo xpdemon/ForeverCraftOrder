@@ -80,7 +80,12 @@ publie comme une commande (Entrée dans le chat), avec son propre code `<FCO+...
 - Les offres passent aussi par la synchro. Les versions jusqu'à 0.6 les ignorent.
 
 **Artisans** (onglet) : les utilisateurs de l'addon, leurs métiers et leurs niveaux (« Forge 285/300 ·
-Minage 300/300 »), avec **Chuchoter** et **Inviter**.
+Minage 300/300 »), avec **Chuchoter**, **Inviter** et **Recettes**.
+- **Recettes** ouvre le catalogue sur ce que ce joueur sait faire, métier par métier (son meilleur métier
+  d'abord, ou celui recherché). Un clic sur la puce « Recettes de … » rend tout le catalogue.
+- Un joueur connu seulement par relais n'a pas encore envoyé sa liste : le bouton devient **Demander** et
+  la lui réclame directement. Le catalogue s'ouvre dès qu'elle arrive. Hors ligne, le bouton attend son
+  retour ; sans réponse, il propose de réessayer.
 - Les niveaux sont lus dans la liste des compétences du personnage à la connexion, et dans la fenêtre de
   métier quand elle s'ouvre. Ils voyagent avec la synchro, par identifiant de métier (un client anglais
   et un client français voient chacun les noms dans leur langue). Chaque joueur transmet aussi ceux des
