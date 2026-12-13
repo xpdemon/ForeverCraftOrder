@@ -250,23 +250,31 @@ local function windowOn(prof)
   return line ~= nil and line == prof
 end
 
-local function indexOf(k)
+-- The line of what makes k; with a reagent given (a transmute's essence, made from one or
+-- another), the line using it first.
+local function indexOf(k, reagent)
+  local first
   for i = 1, count() do
     local _, kind = GetTradeSkillInfo(i)
-    if not isHeader(kind) and keyAt(i) == k then return i end
+    if not isHeader(kind) and keyAt(i) == k then
+      if not reagent or not GetTradeSkillReagentItemLink then return i end
+      first = first or i
+      local link = ns.str(GetTradeSkillReagentItemLink(i, 1))
+      if link and tonumber(link:match("item:(%d+)")) == reagent then return i end
+    end
   end
-  return nil
+  return first
 end
 
 -- Chooses the recipe in the open window, the count to make too. false if not in the list.
-function Recipes.select(k, qty)
+function Recipes.select(k, qty, reagent)
   if not (GetNumTradeSkills and GetTradeSkillInfo and GetTradeSkillItemLink) then return false end
-  local i = indexOf(k)
+  local i = indexOf(k, reagent)
   if not i and count() > 0 and ExpandTradeSkillSubClass then
     -- in a closed category: every category opens
     quietUntil = GetTime() + 1
     pcall(ExpandTradeSkillSubClass, 0)
-    i = indexOf(k)
+    i = indexOf(k, reagent)
   end
   if not i then return false end
   -- its line in view, near the top of the list
@@ -288,7 +296,8 @@ end
 
 -- A click on a job. Returns the spell the click must cast to open the window, or nil when
 -- there is nothing to cast (the recipe is chosen now, or we cannot make it: said in chat).
-function Recipes.showRecipe(itemID, spellID, qty)
+-- reagent: the one the buyer brings, when it says which recipe (a transmute's essence).
+function Recipes.showRecipe(itemID, spellID, qty, reagent)
   local prof = Recipes.professionOf(itemID, spellID)
   if not prof then
     wanted = nil
@@ -298,10 +307,10 @@ function Recipes.showRecipe(itemID, spellID, qty)
   local k = Recipes.key(itemID, spellID)
   if windowOn(prof) then
     wanted = nil
-    if not Recipes.select(k, qty) then ns.say(ns.T("CRAFT_HIDDEN", prof)) end
+    if not Recipes.select(k, qty, reagent) then ns.say(ns.T("CRAFT_HIDDEN", prof)) end
     return nil
   end
-  wanted = { key = k, qty = qty, prof = prof, at = GetTime() }
+  wanted = { key = k, qty = qty, reagent = reagent, prof = prof, at = GetTime() }
   return Recipes.openSpell(prof)
 end
 
@@ -312,7 +321,7 @@ function Recipes.showWanted()
   if GetTime() - w.at > SHOW_WAIT then wanted = nil; return end
   if not windowOn(w.prof) or count() == 0 then return end -- not there, or its list not loaded yet
   wanted = nil
-  if not Recipes.select(w.key, w.qty) then ns.say(ns.T("CRAFT_HIDDEN", w.prof)) end
+  if not Recipes.select(w.key, w.qty, w.reagent) then ns.say(ns.T("CRAFT_HIDDEN", w.prof)) end
 end
 
 -- The click came without its spell (in combat): say how to get there.

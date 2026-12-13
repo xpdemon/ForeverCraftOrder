@@ -3,7 +3,8 @@
 -- The live Forever realms refuse addon messages in chat channels
 -- (C_ChatInfo.AreOutgoingAddonChatMessagesRestricted), and a refused line can get the
 -- account barred from that channel. An addon WHISPER between two players still goes
--- through, so every exchange between clients here is one: accept, confirm, sync.
+-- through, so every exchange between clients here is one: accept, confirm, sync, and the
+-- search for other addon users (Network.lua).
 --
 -- Message: "<CMD>:<field>:<field>..." under the prefix ns.PREFIX, at most 250 chars.
 -- The client lets one prefix send about 10 messages at once, then about one a second:
@@ -14,6 +15,7 @@ local Comm = {}
 ns.Comm = Comm
 
 local BURST, PER_SEC = 8, 1
+local RESERVE = 2            -- left for the answers that wait (accept, confirm): bulk never takes them
 local tokens, stamp = BURST, nil
 local queue = {}
 local slow = {}              -- bulk messages (recipe lists): only when `queue` is empty
@@ -56,8 +58,11 @@ end
 
 function Comm.pump()
   refill()
-  while (queue[1] or slow[1]) and tokens >= 1 do
-    local q = queue[1] and queue or slow
+  while true do
+    local q
+    if queue[1] then q = tokens >= 1 and queue or nil
+    elseif slow[1] then q = tokens >= 1 + RESERVE and slow or nil end
+    if not q then break end
     local p = q[1]
     local ok, res = pcall(C_ChatInfo.SendAddonMessage, ns.PREFIX, p.msg, "WHISPER", p.target)
     local kind = ok and classify(res) or ("error " .. tostring(res))
@@ -141,6 +146,7 @@ function Comm.dispatch(sender, text)
   if fn then
     if ns.Orders then ns.Orders.addPeer(sender) end -- runs the addon and is online: a peer
     if ns.Artisans then ns.Artisans.heard(sender) end
+    if ns.Network then ns.Network.heard(sender, parts[1]) end
     fn(sender, parts)
   end
 end

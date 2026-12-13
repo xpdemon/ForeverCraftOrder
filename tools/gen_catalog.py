@@ -20,6 +20,8 @@ BUILD = sys.argv[1] if len(sys.argv) > 1 else "1.60.1.71139"
 # professions players craft for others, in the catalog's order
 PROFESSIONS = [164, 197, 165, 202, 171, 333, 185, 129, 186]
 CREATE_ITEM, ENCHANT_ITEM = 24, 53
+# Alchemy's transmutes (a daily cooldown that buyers pay for): their category, and Arcanite
+TRANSMUTE_CATEGORY, TRANSMUTE_SPELLS = 2452, {17187}
 
 
 def rows(name):
@@ -53,6 +55,8 @@ else:
 catalog = {p: {"items": set(), "enchants": set()} for p in PROFESSIONS}
 reagents = {}   # recipe key (item ID, or "e" + enchant spell) -> (skill rank, reagents)
 variants = collections.defaultdict(set)   # recipe key -> the different reagent sets that make it
+makers = collections.defaultdict(set)     # recipe key -> its recipe spells
+transmutes = set()                        # transmute spells
 for r in rows("SkillLineAbility.csv"):
     line = int(r["SkillLine"])
     if line not in catalog:
@@ -69,6 +73,10 @@ for r in rows("SkillLineAbility.csv"):
             key = "e%d" % spell
             catalog[line]["enchants"].add(spell)
             break
+    if key is not None:
+        makers[key].add(spell)
+        if line == 171 and (spell in TRANSMUTE_SPELLS or int(r["TradeSkillCategoryID"] or 0) == TRANSMUTE_CATEGORY):
+            transmutes.add(spell)
     if key is not None and spell in spell_reagents:
         variants[key].add(tuple(sorted(spell_reagents[spell])))
     # the same item made by several recipes with the same reagents: the lowest-rank one
@@ -118,7 +126,17 @@ lua.append("}")
 lua.append("")
 # An order names the item, not the recipe: an item made from different reagents (Gold Bar,
 # smelted from ore or transmuted from iron) has no reagent list, the buyer picks none/all/some.
-ambiguous = [k for k, v in variants.items() if len(v) > 1]
+# Made only by transmutes: an order buys the alchemist's cooldown. Gold and Truesilver bars
+# are smelted too: not those. Made by two transmutes of one reagent each (Essence of Water,
+# from Earth or Undeath): the buyer brings one of them, the reagent list is the choice.
+transmuted = sorted(k for k, sp in makers.items() if isinstance(k, int) and sp <= transmutes)
+choice = []
+for k in transmuted:
+    v = variants.get(k, set())
+    if len(v) > 1 and all(len(x) == 1 for x in v):
+        reagents[k] = (0, sorted(x[0] for x in v))
+        choice.append(k)
+ambiguous = [k for k, v in variants.items() if len(v) > 1 and k not in choice]
 for k in ambiguous:
     reagents.pop(k, None)
 
@@ -136,10 +154,16 @@ for k in sorted(ambiguous, key=sort_key):
     lua.append("  %s = false," % lua_key(k))
 lua.append("}")
 lua.append("")
+lua.append("-- made only by alchemy's transmutes: an order buys the cooldown")
+lua.append("ns.TRANSMUTES = { %s }" % ", ".join("[%d] = true" % k for k in transmuted))
+lua.append("-- the reagents listed are alternatives: the buyer brings one of them")
+lua.append("ns.REAGENT_CHOICE = { %s }" % ", ".join("[%d] = true" % k for k in choice))
+lua.append("")
 
 with io.open(OUT, "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(lua))
 for p in PROFESSIONS:
     print("%-16s %4d objets, %3d enchantements" % (names[p]["frFR"], len(catalog[p]["items"]), len(catalog[p]["enchants"])))
+print("transmutations :", transmuted, "dont au choix :", choice)
 print("total", total, "recettes,", len(reagents), "avec composants,", len(ambiguous),
       "faites de plusieurs façons (sans liste) ->", os.path.relpath(OUT, ROOT))

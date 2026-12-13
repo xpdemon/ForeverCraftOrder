@@ -633,7 +633,9 @@ ns.REAGENTS = {
   [7065] = { 4305, 5, 2605, 2, 4291, 1 },
   [7068] = { 7077, 1 },
   [7071] = { 3575, 1 },
+  [7076] = { 7078, 1, 12803, 1 },
   [7078] = { 7082, 1 },
+  [7080] = { 7076, 1, 12808, 1 },
   [7082] = { 7080, 1 },
   [7148] = { 3575, 6, 4375, 2, 814, 2, 4306, 2, 1210, 2, 7191, 1 },
   [7166] = { 2840, 6, 2880, 1, 3470, 1, 2318, 1 },
@@ -2699,8 +2701,11 @@ ns.REAGENTS = {
   -- made from different reagents depending on the recipe
   [3577] = false,
   [6037] = false,
-  [7076] = false,
-  [7080] = false,
   [10577] = false,
   [217287] = false,
 }
+
+-- made only by alchemy's transmutes: an order buys the cooldown
+ns.TRANSMUTES = { [7068] = true, [7076] = true, [7078] = true, [7080] = true, [7082] = true, [12360] = true, [12803] = true, [12808] = true }
+-- the reagents listed are alternatives: the buyer brings one of them
+ns.REAGENT_CHOICE = { [7076] = true, [7080] = true }

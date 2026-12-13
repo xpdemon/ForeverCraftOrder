@@ -2,8 +2,9 @@
 --
 -- The customer's client is the only authority on its orders: an accept goes to the owner
 -- by addon whisper, the owner answers yes (K) or no (N), first come first served.
--- Other players' orders reach us by chat line (seen live) or by sync (relayed by a peer,
--- unverified until the owner confirms an accept).
+-- Other players' orders reach us from their owner (pushed to the users online, see
+-- Network.lua, or a chat line in Trade) or by sync (relayed by a peer, unverified until the
+-- owner confirms an accept). An order is open as soon as it is made.
 --
 --   A:id                 crafter -> owner   I take this order
 --   K:id                 owner -> crafter   it is yours
@@ -19,9 +20,9 @@
 --
 -- Every message ends with ":v<version>" (added and removed by Comm).
 --
--- The owner cannot tell everyone that an order was taken or cancelled (no broadcast on the
--- live realms), so a viewer asks (Q) while the board is on screen; an owner who went
--- offline shows up the same way (the server's "not found" answer).
+-- The owner tells the users online that an order was taken (N:id:taken) or cancelled (X),
+-- but a viewer it does not know of hears nothing: a viewer asks (Q) while the board is on
+-- screen; an owner who went offline shows up the same way (the server's "not found" answer).
 local ADDON, ns = ...
 
 local Orders = {}
@@ -40,6 +41,7 @@ local VERIFY_EVERY = 60       -- seconds between two passes over the board
 local VERIFY_AGAIN = 120      -- an order checked less than this ago is not asked again
 local VERIFY_MAX = 10         -- questions per pass
 local HONOR_WAIT = 10         -- seconds to wait for the owner's answer to "delivered"
+local PUSH_GAP = 120          -- seconds before the same order is sent again to the users online
 
 local pendingAccept = {}      -- [key] = token of the running timer
 local lastSyncReply = {}
@@ -47,6 +49,7 @@ local syncRun                 -- the running sync: { asked = { [name] = "waiting
                               --   live, ends, extra = channel members to try after the known peers }
 local lastCraftableNotice = 0
 local lastVerify
+local syncAnswers = 0         -- peers that answered our sync requests this session
 
 local REASONS = { taken = true, unknown = true, draft = true, done = true, cancelled = true }
 local function reasonText(r) return ns.T(REASONS[r] and ("R_" .. r) or "R_other") end
@@ -78,6 +81,7 @@ function Orders.addPeer(name)
   ns.db.peers[name] = ns.now()
   if syncRun and syncRun.asked[name] == "waiting" then
     syncRun.asked[name] = "answered"
+    syncAnswers = syncAnswers + 1
     -- it runs the addon: it learns our professions too (see Artisans.lua)
     if ns.Artisans then ns.Artisans.sendProfile(name) end
   end
@@ -127,31 +131,59 @@ function Orders.create(itemID, link, qty, mats, tip, spellID, provided)
   if mats == 2 and list and provided then
     if provided <= 0 then mats = 0 elseif provided >= 2 ^ #list - 1 then mats = 1 end
   end
+  local now = ns.now()
   local o = {
     id = newId(), owner = ns.me(), itemID = itemID, spellID = spellID, link = link,
-    qty = qty, mats = mats, tip = tip, status = "draft", createdAt = ns.now(),
+    qty = qty, mats = mats, tip = tip, status = "open", createdAt = now, postedAt = now,
     provided = ns.checkProvided(mats, provided, itemID, spellID),
   }
   own()[o.id] = o
-  ns.Chat.publish(o)
+  Orders.post(o, true)
+  if ns.Test and ns.Test.active then ns.Test.takeLater(o.id) end
   ns.refresh()
   return o
 end
 
-function Orders.republish(id)
-  local o = own()[id]
-  if o and (o.status == "draft" or o.status == "open") then ns.Chat.publish(o) end
+-- Our open orders (not expired).
+function Orders.openOwn()
+  local list = {}
+  for _, o in pairs(own()) do
+    if o.status == "open" and not Orders.isExpired(o) then list[#list + 1] = o end
+  end
+  return list
 end
 
--- Our own line came back from the server: it went out.
+-- Sends the order to the users online (not twice within PUSH_GAP, unless forced); returns
+-- how many, or nil when it was too soon.
+function Orders.push(o, force)
+  if not force and o.pushedAt and ns.now() - o.pushedAt < PUSH_GAP then return nil end
+  o.pushedAt = ns.now()
+  return ns.Network.push(Orders.batches({ o }, ns.now()))
+end
+
+-- Out it goes: to the users online, and into the chat box for Trade (option).
+function Orders.post(o, first)
+  local n = Orders.push(o, first)
+  if n then ns.say(ns.T(n > 0 and "PUBLISHED_NET" or "PUBLISHED_NOBODY", o.link or "?", n))
+  else ns.say(ns.T("REPUBLISHED", o.link or "?")) end
+  ns.Chat.publish(o)
+end
+
+-- Posted again: open for another while (Options: expiry), sent again.
+function Orders.republish(id)
+  local o = own()[id]
+  if not o or (o.status ~= "draft" and o.status ~= "open") then return end
+  o.status, o.postedAt = "open", ns.now()
+  Orders.post(o)
+  ns.refresh()
+end
+
+-- Our own line came back from the server: it went out in Trade.
 function Orders.onOwnEcho(p)
   local o = own()[p.id]
   if not o or (o.status ~= "draft" and o.status ~= "open") then return end
-  local first = o.status == "draft"
   o.status, o.postedAt = "open", ns.now()
   o.owner = ns.me() -- the name others see in chat, the one they will whisper
-  if first then ns.say(ns.T("PUBLISHED", o.link or "?")) end
-  if first and ns.Test and ns.Test.active then ns.Test.takeLater(o.id) end
   ns.refresh()
 end
 
@@ -159,6 +191,8 @@ function Orders.cancel(id)
   local o = own()[id]
   if not o then return end
   if o.status == "taken" and o.taker then ns.Comm.send(o.taker, "X:" .. id) end
+  -- the users online may have it on their board
+  if o.status == "open" and o.pushedAt then ns.Network.push({ "X:" .. id }) end
   own()[id] = nil
   ns.refresh()
 end
@@ -175,7 +209,8 @@ end
 -- ---------------------------------------------------------------------------
 -- Other players' orders
 
--- p: { id, itemID or spellID, link, qty, mats, tip, provided }; via "chat" (seen live) or "sync" (relayed).
+-- p: { id, itemID or spellID, link, qty, mats, tip, provided }; via "chat" (seen live in
+-- the chat), "push" (sent by its owner) or "sync" (relayed).
 -- quiet: no refresh (the caller refreshes once after a batch).
 function Orders.onSeen(owner, p, via, postedAt, quiet)
   local k = key(owner, p.id)
@@ -190,8 +225,9 @@ function Orders.onSeen(owner, p, via, postedAt, quiet)
   s.provided = ns.checkProvided(p.mats, p.provided, p.itemID, p.spellID)
   s.link = p.link or s.link
   s.postedAt, s.via = postedAt, via
-  if via == "chat" then
+  if via == "chat" or via == "push" then
     Orders.addPeer(owner)
+    if ns.Artisans then ns.Artisans.heard(owner) end -- online, it just posted
     -- the owner posted it again: it is open again, whatever we heard before
     if s.state == "refused" or s.state == "offline" then s.state = nil end
     if ns.role() ~= "buyer" and ns.Recipes.canCraft(p.itemID, p.spellID) and GetTime() - lastCraftableNotice > 30 then
@@ -284,6 +320,8 @@ ns.Comm.register("A", function(sender, f)
   if o.status ~= "open" then ns.Comm.send(sender, "N:" .. id .. ":" .. o.status); return end
   o.status, o.taker, o.takenAt = "taken", sender, ns.now()
   ns.Comm.send(sender, "K:" .. id)
+  -- off the boards of the users online (who would else ask, or try to take it)
+  if o.pushedAt then ns.Network.push({ "N:" .. id .. ":taken" }, sender) end
   ns.notify(ns.T("ACCEPTED_BY", ns.shortName(sender), o.link or "?"), true)
   ns.refresh()
 end)
@@ -307,6 +345,7 @@ ns.Comm.register("R", function(sender, f)
     ns.notify(ns.T("RESERVE_RELEASED", ns.shortName(sender), o.link or "?"))
   else
     o.status, o.taker, o.takenAt = "open", nil, nil
+    Orders.push(o, true)
     ns.notify(ns.T("RELEASED", ns.shortName(sender), o.link or "?"))
   end
   ns.refresh()
@@ -431,6 +470,7 @@ end)
 -- the answering player's own messages (accept, confirm) are not held up behind them.
 
 local SYNC_FORMAT = 3         -- "S:2": the asker reads packed orders; "S:3": and offers (V)
+local askOne                  -- (below) asks one player
 local SYNC_ALL = 300          -- orders sent back to one packed sync request, at most
 local BATCH_MAX = 230         -- characters of a packed message (the version is added after)
 
@@ -567,7 +607,7 @@ function Orders.gossip(asker)
 end
 
 local function validName(n)
-  return type(n) == "string" and #n >= 2 and #n <= 48 and not n:find("[%c|<>,]")
+  return type(n) == "string" and #n >= 2 and #n <= 48 and not n:find("[%c|<>,:]")
 end
 Orders.validName = validName
 
@@ -586,7 +626,20 @@ ns.Comm.register("U", function(sender, f)
   Orders.askMore()
 end)
 
--- Asks the most recent peers not asked yet, then the channel's members, until SYNC_PEERS of
+askOne = function(run, name)
+  run.asked[name] = "waiting"
+  run.live = run.live + 1
+  ns.Comm.send(name, "S:" .. SYNC_FORMAT)
+  C_Timer.After(SYNC_SILENT, function()
+    if syncRun == run and run.asked[name] == "waiting" then
+      run.asked[name] = "silent"
+      run.live = run.live - 1
+      Orders.askMore()
+    end
+  end)
+end
+
+-- Asks the most recent peers not asked yet, then the old channel's members, until SYNC_PEERS of
 -- them may be answering. Someone silent for SYNC_SILENT seconds (no addon, nothing to say)
 -- leaves the place to the next one. Returns how many were asked, and how many of the channel.
 function Orders.askMore()
@@ -603,21 +656,29 @@ function Orders.askMore()
   local n, fromChannel = 0, 0
   for i = 1, #list do
     if run.live >= SYNC_PEERS then break end
-    local name = list[i].name
-    run.asked[name] = "waiting"
-    run.live, n = run.live + 1, n + 1
+    n = n + 1
     if list[i].member then fromChannel = fromChannel + 1 end
-    ns.Comm.send(name, "S:" .. SYNC_FORMAT)
-    C_Timer.After(SYNC_SILENT, function()
-      if syncRun == run and run.asked[name] == "waiting" then
-        run.asked[name] = "silent"
-        run.live = run.live - 1
-        Orders.askMore()
-      end
-    end)
+    askOne(run, list[i].name)
   end
   return n, fromChannel
 end
+
+-- A user just found (Network.lua): asked for what it knows, whatever the running sync.
+function Orders.syncWith(name)
+  if not validName(name) or name == ns.me() or name == DUMMY then return end
+  local run = syncRun
+  if not run or GetTime() > run.ends then
+    run = { asked = {}, gossip = {}, live = 0, ends = GetTime() + SYNC_WINDOW }
+    syncRun = run
+  else
+    run.ends = math.max(run.ends, GetTime() + SYNC_WINDOW)
+  end
+  if run.asked[name] then return end
+  askOne(run, name)
+end
+
+-- How many peers answered our sync requests this session.
+function Orders.syncCount() return syncAnswers end
 
 ns.Comm.onOffline(function(name)
   local run = syncRun
@@ -628,8 +689,9 @@ ns.Comm.onOffline(function(name)
   end
 end)
 
--- An order relayed by a peer, checked like a chat line. False if it was refused.
-local function relayed(owner, p, postedAt, quiet)
+-- An order relayed by a peer (or sent by its owner: via "push"), checked like a chat line.
+-- False if it was refused.
+local function relayed(owner, p, postedAt, quiet, via)
   if not (validName(owner) and p.id and p.id:match("^%w+$") and #p.id <= 8 and (p.itemID or p.spellID)
           and p.qty and p.mats and p.tip and postedAt) then return false end
   if owner == ns.me() or p.qty < 1 or p.qty > ns.MAX_QTY or p.mats < 0 or p.mats > 2
@@ -637,7 +699,7 @@ local function relayed(owner, p, postedAt, quiet)
   postedAt = math.min(postedAt, ns.now())
   if ns.now() - postedAt > Orders.expireSeconds() then return false end
   p.link = p.spellID and ns.spellLink(p.spellID) or ns.itemLink(p.itemID)
-  Orders.onSeen(owner, p, "sync", postedAt, quiet)
+  Orders.onSeen(owner, p, via or "sync", postedAt, quiet)
   return true
 end
 
@@ -648,18 +710,18 @@ ns.Comm.register("O", function(sender, f)
     qty = tonumber(f[5]), mats = tonumber(f[6]), tip = tonumber(f[7]), provided = tonumber(f[9]) }, tonumber(f[8]))
 end)
 
--- packed orders (answer to "S:2")
+-- packed orders (answer to "S:2"); from their owner: a new order, or ours when we met
 ns.Comm.register("B", function(sender, f)
   local now, any = ns.now(), false
   Orders.eachBatched(f, function(owner, part)
     local p, postedAt = Orders.unpack(part, now)
-    if p and relayed(owner, p, postedAt, true) then any = true end
+    if p and relayed(owner, p, postedAt, true, owner == sender and "push" or nil) then any = true end
   end)
   if any then ns.refresh() end
 end)
 
--- Asks the known peers; if there is room left, the other players in the addon channel too
--- (a newcomer knows nobody yet: the channel is where the addon users are).
+-- Asks the known peers; if there is room left, the other players in the addon's former
+-- channel too, for the player still in it (older versions are there).
 function Orders.requestSync(manual)
   local run = { asked = {}, gossip = {}, live = 0, ends = GetTime() + SYNC_WINDOW }
   syncRun = run
@@ -667,7 +729,7 @@ function Orders.requestSync(manual)
   local function report(fromChannel)
     if not manual then return end
     local n = known + fromChannel
-    if n == 0 then ns.say(ns.T("SYNC_NONE", ns.Channel.name()))
+    if n == 0 then ns.say(ns.T("SYNC_NONE"))
     elseif fromChannel > 0 then ns.say(ns.T("SYNC_ASKED_CH", n, fromChannel, ns.Channel.name()))
     else ns.say(ns.T("SYNC_ASKED", n)) end
   end
@@ -711,6 +773,10 @@ end
 ns.onReady(function()
   for _, s in pairs(seen()) do
     if s.state == "pending" then s.state = nil end   -- a /reload ended the wait
+  end
+  for _, o in pairs(own()) do
+    -- up to 0.13 an order waited for its line in the chat: the line went out, or it never will
+    if o.status == "draft" then o.status, o.postedAt = "open", o.createdAt end
   end
   ns.Test.clear() -- a test still running at the /reload or the logout
   Orders.cleanup()

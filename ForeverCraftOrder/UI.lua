@@ -54,6 +54,11 @@ local function itemText(id, link, spellID)
   return "|cff888888" .. T("ITEM_LOADING", tostring(id)) .. "|r"
 end
 
+-- the order's item, as "Transmutation : [item]" for a transmute
+local function craftText(o)
+  return ns.craftLabel(o, itemText(o.itemID, o.link, o.spellID))
+end
+
 -- an order from an offer has a price, not a tip
 local function detailText(o)
   return T(o.offer and "DETAIL_OFFER" or "DETAIL", o.qty or 1, ns.matsText(o.mats, o), ns.goldText(o.tip))
@@ -71,23 +76,28 @@ function UI.addReagentLines(o)
   local list = ns.reagents(o.itemID, o.spellID)
   if not list then return end
   local qty = o.qty or 1
+  -- alternatives (a transmute's essence): the one brought, or "one of them"
+  local choice = ns.isChoice(o.itemID, o.spellID)
+  local chosen = choice and ns.chosenReagent(o)
   GameTooltip:AddLine(" ")
-  GameTooltip:AddLine(qty > 1 and T("R_TITLE_QTY", qty) or T("R_TITLE"), 1, 0.82, 0)
+  if choice and not chosen then GameTooltip:AddLine(T("R_TITLE_ONE"), 1, 0.82, 0)
+  else GameTooltip:AddLine(qty > 1 and T("R_TITLE_QTY", qty) or T("R_TITLE"), 1, 0.82, 0) end
   for i, r in ipairs(list) do
+    if chosen and r.id ~= chosen then
+      -- not this one
+    else
     local gives = o.mats and ns.givesReagent(o, i)
     local right, cr, cg, cb = "", 1, 1, 1
     if gives == true then right, cr, cg, cb = T("R_GIVEN"), 0.4, 1, 0.4
     elseif gives == false then right, cr, cg, cb = T("R_CRAFTER"), 1, 0.6, 0.25 end
     GameTooltip:AddDoubleLine(r.n * qty .. " x " .. reagentName(r.id), right, 1, 1, 1, cr, cg, cb)
+    end
   end
 end
 
--- Every click in the window is a hardware event: the one moment the addon channel may be joined.
+-- A click in the window (kept as a wrapper: a hardware event, should an action need one).
 local function clicked(fn)
-  return function(...)
-    ns.Channel.maybeAutoJoin()
-    return fn(...)
-  end
+  return function(...) return fn(...) end
 end
 
 
@@ -124,7 +134,7 @@ local function getOpener()
       if job then ns.Recipes.cannotOpen(job.itemID, job.spellID) end
       return
     end
-    local spell = job and ns.Recipes.showRecipe(job.itemID, job.spellID, job.qty)
+    local spell = job and ns.Recipes.showRecipe(job.itemID, job.spellID, job.qty, ns.chosenReagent(job))
     self:SetAttribute("type", spell and "spell" or nil)
     self:SetAttribute("spell", spell)
   end)
@@ -275,6 +285,14 @@ end
 -- ---------------------------------------------------------------------------
 -- the three lists
 
+-- An alchemist's transmute cooldown: "CD prêt" in green, or "CD dans 14 h" in orange.
+local function cdText(o)
+  if not (ns.isTransmute(o.itemID, o.spellID) and ns.Recipes.canCraft(o.itemID, o.spellID) == true) then return "" end
+  local wait = ns.Recipes.cooldownLeft(o.itemID, o.spellID)
+  if wait <= 0 then return "   |cff40ff40" .. T("CD_READY") .. "|r" end
+  return "   |cffff9933" .. T("CD_IN", ns.Offers.waitText(wait)) .. "|r"
+end
+
 local function boardData()
   local only = ns.db.settings.onlyCraftable
   local filter = only and function(s) return ns.Recipes.canCraft(s.itemID, s.spellID) == true end or nil
@@ -286,8 +304,8 @@ local function boardData()
       or (can == false and ("   |cff888888" .. T("CANT_CRAFT") .. "|r") or "")
     out[#out + 1] = {
       itemID = s.itemID, spellID = s.spellID, order = s,
-      name = itemText(s.itemID, s.link, s.spellID),
-      detail = detailText(s) .. craft,
+      name = craftText(s),
+      detail = detailText(s) .. craft .. cdText(s),
       meta = ns.shortName(s.owner) .. " · " .. ns.ageText(s.postedAt) .. (s.via == "sync" and (" · " .. T("RELAYED")) or "")
         .. (s.via == "test" and (" · |cffff80ff" .. T("TEST_TAG") .. "|r") or ""),
       actions = {
@@ -320,7 +338,7 @@ local function offersData()
     local checked = ns.Offers.verified(s) and ("  |cff40ff40" .. T("VERIFIED") .. "|r") or ""
     out[#out + 1] = {
       itemID = s.itemID, spellID = s.spellID, order = s,
-      name = itemText(s.itemID, s.link, s.spellID),
+      name = craftText(s),
       detail = offerDetail(s),
       meta = ns.shortName(s.owner) .. " · " .. ns.ageText(s.postedAt) .. (s.via == "sync" and (" · " .. T("RELAYED")) or "") .. checked,
       actions = {
@@ -350,7 +368,7 @@ local function ownOffersData(out)
       first = { label = wait > 0 and T("REPOST_IN", ns.Offers.waitText(wait)) or T("REPUBLISH"), disabled = wait > 0,
                 fn = function() ns.Offers.republish(id) end }
     end
-    out[#out + 1] = { itemID = o.itemID, spellID = o.spellID, order = o, name = itemText(o.itemID, o.link, o.spellID),
+    out[#out + 1] = { itemID = o.itemID, spellID = o.spellID, order = o, name = craftText(o),
       detail = offerDetail(o), meta = meta,
       actions = { first, { label = T("REMOVE"), fn = function() ns.Offers.remove(id) end } } }
   end
@@ -387,7 +405,7 @@ local function mineData()
         { label = T("CANCEL"), fn = function() ns.Orders.cancel(id) end },
       }
     end
-    out[#out + 1] = { itemID = o.itemID, spellID = o.spellID, order = o, name = itemText(o.itemID, o.link, o.spellID),
+    out[#out + 1] = { itemID = o.itemID, spellID = o.spellID, order = o, name = craftText(o),
       detail = detailText(o), meta = meta, actions = actions }
   end
   return out, T("EMPTY_MINE")
@@ -399,8 +417,8 @@ local function jobsData()
     local k = ns.Orders.key(s.owner, s.id)
     out[#out + 1] = {
       itemID = s.itemID, spellID = s.spellID, order = s, job = s,
-      name = itemText(s.itemID, s.link, s.spellID),
-      detail = detailText(s),
+      name = craftText(s),
+      detail = detailText(s) .. cdText(s),
       meta = T(s.offer and "JOB_META_OFFER" or "JOB_META", ns.shortName(s.owner), ns.ageText(s.acceptedAt)),
       actions = {
         { label = T("HONOR_BTN"), fn = function() ns.Orders.honor(k) end },
@@ -518,12 +536,16 @@ local function allMask(list) return 2 ^ #list - 1 end
 local function refreshReagents()
   local list, craft = formReagents()
   local key = craft and (craft.spellID and ("e" .. craft.spellID) or craft.itemID)
-  if key ~= formKey then
-    -- another recipe: its reagents follow the choice made above
-    formKey = key
-    provided = (list and matsMode == 1) and allMask(list) or 0
-  end
   local offer = formMode == "offer"
+  local choice = craft and ns.isChoice(craft.itemID, craft.spellID) and not offer
+  if key ~= formKey then
+    -- another recipe: its reagents follow the choice made above; a transmute is a
+    -- cooldown bought, the buyer brings the reagents (for a choice, the first one)
+    formKey = key
+    if craft and ns.isTransmute(craft.itemID, craft.spellID) then matsMode = 1 end
+    provided = (list and matsMode == 1) and allMask(list) or 0
+    if choice and list and matsMode == 1 then matsMode, provided = 2, 1 end
+  end
   local qty = offer and 1 or (tonumber(form.qty:GetText()) or 1)
   form.rLabel:SetText(label("F_REAGENTS"))
   for i = 1, MAX_REAGENTS do
@@ -544,6 +566,8 @@ local function refreshReagents()
     end
   end
   local hint = offer and "F_REAGENTS_HINT_OFFER" or "F_REAGENTS_HINT"
+  if craft and ns.isChoice(craft.itemID, craft.spellID) then hint = offer and "F_HINT_CHOICE_OFFER" or "F_HINT_CHOICE"
+  elseif craft and not offer and ns.isTransmute(craft.itemID, craft.spellID) then hint = "F_HINT_TRANSMUTE" end
   if not craft then hint = "F_REAGENTS_NONE"
   elseif not list then
     local many = ns.REAGENTS and ns.REAGENTS[craft.spellID and ("e" .. craft.spellID) or craft.itemID] == false
@@ -596,18 +620,20 @@ local function refreshForm()
   form.offerInfo:SetShown(offer)
   form.item.hint:SetText(T("F_ITEM_HINT"))
   form.matsLabel:SetText(label("F_MATS_LABEL"))
+  -- alternatives (a transmute's essence): none, or the one brought
+  local fc = ns.craftFromText(form.item:GetText())
+  local choice = fc and ns.isChoice(fc.itemID, fc.spellID)
   for m = 0, 2 do
-    Th.setChip(form.mats[m], offer and ns.Offers.matsText(m) or ns.matsText(m), matsMode == m)
+    local on = matsMode == m or (choice and m == 1 and matsMode == 2)
+    Th.setChip(form.mats[m], offer and ns.Offers.matsText(m) or ns.matsText(m), on)
   end
+  form.mats[2]:SetShown(not choice)
   chain({ form.mats[0], form.mats[1], form.mats[2] })
   form.targetLabel:SetText(label("F_TARGET_LABEL"))
-  local toAddon = ns.db.settings.publishTo == "addon"
   local tradeText = T("F_TARGET_TRADE") .. (ns.Chat.tradeChannel() and "" or T("F_TRADE_OFF"))
-  local chID = ns.Channel.id()
-  local addonText = T("F_TARGET_ADDON", ns.Channel.name()) .. (chID and (" (" .. chID .. ")") or T("F_ADDON_OFF"))
-  Th.setChip(form.toTrade, tradeText, not toAddon)
-  Th.setChip(form.toAddon, addonText, toAddon)
-  chain({ form.toTrade, form.toAddon })
+  Th.setChip(form.toTrade, tradeText, ns.db.settings.announceTrade and true or false)
+  local _, online = ns.Network.counts()
+  form.netInfo:SetText(T("F_NET_ONLINE", online))
   form.publish:SetText(T("PUBLISH"))
   form.catalog:SetText(T("CAT_BUTTON"))
   local craft = ns.craftFromText(form.item:GetText())
@@ -638,7 +664,6 @@ local function publish()
   local text = form.item:GetText()
   local craft = ns.craftFromText(text)
   if not craft then ns.say(T("F_NEED_ITEM")); return end
-  if ns.db.settings.publishTo == "addon" then ns.Channel.join() end -- now, while we have the click
   if craft.spellID then
     -- the game's own link: the one shift-clicked into the box, else GetSpellLink's
     local link = ns.linkInText(text)
@@ -778,11 +803,15 @@ local function buildForm()
   end
   form.rHint = Th.text(p, Th.F.muted)
 
-  -- where the line goes: two chips
+  -- who gets it: the addon users online, and Trade too (an option)
   form.targetLabel = rowLabel(ROWS[5])
-  form.toTrade = Th.chip(p, clicked(function() ns.Chat.setTarget("trade") end))
+  form.toTrade = Th.chip(p, clicked(function()
+    ns.db.settings.announceTrade = not ns.db.settings.announceTrade
+    ns.refresh()
+  end))
   form.toTrade:SetPoint("LEFT", p, "TOPLEFT", COL, ROWS[5])
-  form.toAddon = Th.chip(p, clicked(function() ns.Chat.setTarget("addon") end))
+  form.netInfo = Th.text(p, Th.F.muted)
+  form.netInfo:SetPoint("LEFT", form.toTrade, "RIGHT", 10, 0)
 
   -- the last step: post it
   form.publish = Th.button(p, 120, nil, "primary")
@@ -955,7 +984,6 @@ function UI.refresh()
 end
 
 function UI.toggle()
-  ns.Channel.maybeAutoJoin()
   if not frame then build() end
   frame:SetShown(not frame:IsShown())
 end
@@ -985,19 +1013,33 @@ function UI.formItemText() return form.item and form.item:GetText() or "" end
 -- Mats choice in the form: none, all, or some (then the reagents say which).
 function UI.setMats(m)
   matsMode = m
-  local list = formReagents()
+  local list, craft = formReagents()
   if list then
     if m == 0 then provided = 0 elseif m == 1 then provided = allMask(list) end
+    -- alternatives: the one brought (the first, unless one is chosen already)
+    if m == 1 and formMode ~= "offer" and ns.isChoice(craft.itemID, craft.spellID) then
+      matsMode = 2
+      local one
+      for i = 1, #list do if one == nil and UI.formProvides(i) then one = 2 ^ (i - 1) end end
+      provided = one or 1
+    end
   end
   refreshForm()
 end
 
+function UI.formProvides(i) return math.floor(provided / 2 ^ (i - 1)) % 2 == 1 end
+
 -- A reagent clicked: the buyer gives it, or not; the mats choice follows.
 function UI.toggleReagent(i)
-  local list = formReagents()
+  local list, craft = formReagents()
   if not (list and list[i]) then return end
   local bit = 2 ^ (i - 1)
-  if math.floor(provided / bit) % 2 == 1 then provided = provided - bit else provided = provided + bit end
+  local was = math.floor(provided / bit) % 2 == 1
+  if ns.isChoice(craft.itemID, craft.spellID) then
+    -- alternatives: the buyer brings one of them (an offer: any of them, or none)
+    if formMode == "offer" then provided = was and 0 or allMask(list)
+    else provided = was and 0 or bit end
+  elseif was then provided = provided - bit else provided = provided + bit end
   matsMode = provided == 0 and 0 or (provided == allMask(list) and 1 or 2)
   refreshForm()
 end
@@ -1006,7 +1048,6 @@ function UI.formMats() return matsMode, provided end
 
 -- Opens the window on a tab ("board", "offers", "mine", "jobs" or "artisans").
 function UI.show(tab)
-  ns.Channel.maybeAutoJoin()
   if not frame then build() end
   if tab and DATA[tab] then current = tab end
   frame:Show()

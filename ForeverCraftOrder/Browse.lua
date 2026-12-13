@@ -201,6 +201,7 @@ end
 -- The category of a recipe: the item's subclass, or the start of an enchant's name
 -- ("Enchant Boots - Minor Agility": "Enchant Boots"). The second value: "other" ones go last.
 function Browse.category(e)
+  if ns.isTransmute(e.itemID, e.spellID) then return T("CAT_TRANSMUTE"), false end
   if e.spellID then
     local head = e.name and e.name:match("^(.-)%s+%-%s+.")
     if head and head ~= "" then return head, false end
@@ -486,6 +487,7 @@ local function setRow(r, e)
     r.name:SetTextColor(Th.C.muted[1], Th.C.muted[2], Th.C.muted[3])
   end
   local kind = e.spellID and T("CAT_ENCHANT") or itemKind(e.itemID)
+  if ns.isTransmute(e.itemID, e.spellID) then kind = T("CAT_TRANSMUTE") end
   local where = profName(e.prof)
   local line = kind ~= "" and (where .. "  ·  " .. kind) or where
   if (e.level or 0) > 1 then line = line .. "  ·  " .. T("CAT_LEVEL", e.level) end

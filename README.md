@@ -9,15 +9,18 @@ Interface en français ou en anglais.
 
 Sur les royaumes live de Forever, un addon **ne peut ni écrire dans le chat ni envoyer de messages cachés
 dans un canal** (`C_ChatInfo.AreOutgoingAddonChatMessagesRestricted`). Un message refusé peut faire exclure
-le compte du canal. Seuls les **chuchotements d'addon** (invisibles, d'un joueur à un autre) passent. D'où :
+le compte du canal. Seuls les **chuchotements d'addon** (invisibles, d'un joueur à un autre) passent.
+L'addon n'utilise donc **aucun canal** : tout passe par ces chuchotements, entre les utilisateurs de
+l'addon qui se connaissent.
 
 | Étape | Comment |
 |---|---|
-| Publier | L'addon met une ligne lisible dans ta barre de chat, dans le canal choisi dans les options (Commerce ou canal de l'addon) ; **tu appuies sur Entrée**. Elle finit par une étiquette que l'addon lit : `<FCO:id:qté:compos:pourboire>`, identique en FR et en EN. |
-| Voir | Chaque addon lit ces lignes dans **tous** les canaux que son joueur a rejoints (et la guilde) et les range dans la liste. |
-| Accepter | Chuchotement d'addon au client. **Son** addon répond oui ou non : premier arrivé, premier servi. |
+| Se trouver | L'addon pose une question invisible aux joueurs autour de toi : ta guilde, tes amis, ton groupe et (option, active par défaut) les joueurs que tu cibles, survoles ou vois parler dans le chat. Ceux qui ont l'addon répondent et deviennent des contacts ; les autres ne voient rien. Chaque joueur n'est interrogé qu'une fois par semaine. `/fco ajouter Prénom Nom` le fait pour un joueur précis. |
+| Publier | La commande est ouverte tout de suite et part, par chuchotement d'addon, à tous tes contacts en ligne. En ville, l'addon met aussi une ligne lisible dans ta barre de chat pour Commerce (option), pour les joueurs sans l'addon : **tu appuies sur Entrée**. Elle finit par une étiquette que l'addon lit : `<FCO:id:qté:compos:pourboire>`, identique en FR et en EN. |
+| Voir | Les commandes reçues de tes contacts, et les lignes vues dans **tous** les canaux que ton personnage a rejoints (Commerce...) et la guilde, sont rangées dans la liste. |
+| Accepter | Chuchotement d'addon au client. **Son** addon répond oui ou non : premier arrivé, premier servi. Une commande prise ou annulée disparaît aussitôt chez ses contacts en ligne. |
 | Se contacter | Boutons Chuchoter / Inviter. L'échange (objets, compos, pourboire) se fait à la main : échange direct ou courrier. |
-| Rattraper | À la connexion, l'addon demande aux 5 derniers utilisateurs croisés les commandes qu'ils connaissent. |
+| Rattraper | À la connexion, l'addon demande à 8 contacts les commandes, offres et artisans qu'ils connaissent, et salue les autres : ceux qui sont en ligne reçoivent alors tes commandes ouvertes, et toi les leurs. Chaque contact présente ceux qu'il connaît : il suffit d'en trouver un pour rejoindre tout le réseau. |
 | Tenir à jour | Tant que la liste est affichée, l'addon demande en silence aux propriétaires si leurs commandes tiennent toujours (10 questions/min au plus). Les commandes prises, annulées, ou dont le propriétaire est déconnecté disparaissent. |
 
 Une commande non republiée disparaît des listes après 60 min par défaut (bouton **Republier**).
@@ -42,6 +45,16 @@ liste des composants avec les quantités et qui apporte quoi. Un objet qui se fa
 du minerai ou transmutation du fer) n'a pas de liste : la commande nomme l'objet, pas la recette, donc on
 garde les trois choix.
 
+**Transmutations** : ce qui ne se fait que par transmutation (Barre d'arcanite, essences élémentaires,
+Feu élémentaire) se commande comme l'achat du CD de l'alchimiste. La commande s'affiche
+« Transmutation : [Barre d'arcanite] », la ligne du chat dit « transmutation », et les compos sont
+fournies par défaut : le client les apporte, le pourboire paie le CD.
+- L'Essence d'eau (de la terre ou du non-mort) et l'Essence de terre (du feu ou de la vie) : le client
+  clique sur l'essence qu'il apporte. La ligne la nomme, et un clic de l'alchimiste sur le travail ouvre la
+  bonne recette.
+- L'alchimiste voit son CD sur la commande : « CD prêt » ou « CD dans 14 h ».
+- Barre d'or et Barre de vrai-argent se fondent aussi au minage : elles restent des commandes ordinaires.
+
 **Mes travaux** : un clic sur une commande ouvre ta fenêtre de métier sur sa recette, avec la quantité
 à faire (si la fenêtre est fermée, le clic la lance ; en combat, l'addon ne peut pas). Une fois l'échange
 fait, **Honorée** prévient le client : sa commande se ferme chez lui comme chez toi. S'il n'est pas
@@ -60,11 +73,12 @@ une acceptation.
 « Proposer » du catalogue, ou « Je propose mes services » dans l'onglet « Mes annonces », dont le bouton
 « Catalogue... » ne montre alors que tes recettes, filtre « Mes recettes ») avec un prix et
 qui apporte les compos, par exemple une transmutation d'arcanite à 5 po, compos à apporter. Elle se
-publie comme une commande (Entrée dans le chat), avec son propre code `<FCO+...>`.
+publie comme une commande (envoyée aux contacts en ligne, et dans Commerce avec Entrée), avec son propre
+code `<FCO+...>`.
 - Seules les recettes connues de ce personnage peuvent être proposées (lues dans sa fenêtre de métier).
 - Le temps de recharge (transmutations...) est lu dans la fenêtre de métier et part avec l'offre :
   l'acheteur voit « dispo maintenant » ou « dispo dans 14 h ».
-- Une même offre ne peut être republiée que toutes les 10 minutes (pas de spam dans le canal), et
+- Une même offre ne peut être republiée que toutes les 10 minutes (pas de spam), et
   5 offres au maximum par personnage.
 - L'onglet « Offres » liste celles des autres, avec un filtre « dispo maintenant » et les boutons
   **Réserver** et Chuchoter.
@@ -107,25 +121,24 @@ options.
 
 **Assistant de configuration** : il s'ouvre tout seul la première fois qu'un personnage se connecte avec
 l'addon (`/fco assistant`, ou bouton « Assistant de configuration » des options, pour le relancer).
-Trois étapes : la langue et le rôle, puis où publier (Commerce ou canal de l'addon, qu'on peut rejoindre
-de là), puis quoi faire ensuite selon le rôle. Chaque choix s'applique tout de suite ; fermer garde les
+Trois étapes : la langue et le rôle, puis la publication (annoncer aussi dans Commerce ou non) et la
+recherche des autres utilisateurs (parmi les joueurs croisés ou non, ajout d'un joueur par son nom), puis
+quoi faire ensuite selon le rôle. Chaque choix s'applique tout de suite ; fermer garde les
 choix faits.
 
 **Mises à jour** : chaque message de l'addon porte sa version. Si un autre joueur a une version plus
 récente, l'addon le dit une fois par session (et aux connexions suivantes jusqu'à la mise à jour).
 
-## Le canal de l'addon
+## L'ancien canal de l'addon
 
-Un canal de discussion personnalisé, `ForeverCraftOrders` par défaut (modifiable dans les options).
-
-- **Rejoindre** : le jeu ne laisse un addon rejoindre un canal que sur un clic du joueur. L'addon le rejoint
-  donc à ton premier clic dans l'addon (ou `/fco`), si l'option « Rejoindre automatiquement » est cochée,
-  ou avec le bouton **Rejoindre** des options. Le jeu le rejoint ensuite tout seul à chaque connexion.
-- **Quitter** (options) : quitte le canal, coupe la connexion automatique et remet la publication sur Commerce.
-- **Refus** : si le canal est protégé par un mot de passe ou que le serveur te refuse (banni, muet...),
-  l'addon le dit, n'essaie plus pendant la session et ne tape jamais de mot de passe : change de nom de canal.
-- Le canal est un canal de discussion normal : les lignes de commande y sont visibles, et n'importe quel
-  joueur peut le rejoindre avec `/join ForeverCraftOrders`.
+Jusqu'à la version 0.13, l'addon rejoignait un canal personnalisé, `ForeverCraftOrders`. Le premier
+joueur présent dans un canal personnalisé en est le propriétaire : il peut y rendre muets ou bannir les
+autres, et aucun addon ne peut l'en empêcher. L'addon ne rejoint donc plus aucun canal.
+- Si ton personnage y est encore (le jeu le rejoint tout seul à la connexion), les lignes qui y passent
+  restent lues, et ses membres sont interrogés par la synchro : les joueurs des anciennes versions y sont.
+- Les options proposent de le quitter (bouton « Quitter l'ancien canal »), et `/fco contacts` le signale.
+- Les anciennes versions (0.12 et 0.13) reçoivent les commandes envoyées directement et répondent aux
+  questions de l'addon : elles restent dans le réseau.
 
 ## Options
 
@@ -133,11 +146,11 @@ Un canal de discussion personnalisé, `ForeverCraftOrders` par défaut (modifiab
 
 - **Langue** : Français / English (par défaut, la langue du jeu)
 - **Rôle de ce personnage** : Artisan / Acheteur / Les deux ; bouton **Assistant de configuration**
-- **Publier les commandes dans** :
-  - le canal **Commerce** : toute la ville, y compris les joueurs sans l'addon (uniquement en ville) ;
-  - **uniquement le canal de l'addon** : les utilisateurs de l'addon, où qu'ils soient.
-  Le bouton « Publier dans » du formulaire change aussi ce choix.
-- **Canal de l'addon** : nom, Changer, Rejoindre / Quitter, état (n° du canal), connexion automatique
+- **Publication** : annoncer aussi dans Commerce (en ville), pour les joueurs sans l'addon. La case
+  « Aussi dans Commerce » du formulaire change aussi ce choix. Les utilisateurs de l'addon en ligne
+  reçoivent la commande dans tous les cas.
+- **Utilisateurs de l'addon** : les chercher aussi parmi les joueurs croisés (cible, survol, chat) ;
+  ajouter un joueur par son nom ; nombre de contacts connus et en ligne ; quitter l'ancien canal
 - Masquer les commandes des autres dans le chat (elles restent dans la liste)
 - Sons et alertes
 - Bouton sur la minimap (clic gauche : fenêtre, clic droit : options, glisser : déplacer)
@@ -160,6 +173,8 @@ n'existe que dans le tag git et le packager l'écrit dans le `.toc` publié.
 - `/fco options` : réglages
 - `/fco assistant` (ou `/fco setup`) : relance l'assistant de configuration
 - `/fco sync` : redemande les commandes connues aux autres utilisateurs
+- `/fco contacts` : les utilisateurs de l'addon connus, ceux en ligne, la recherche en cours
+- `/fco ajouter Prénom Nom` (ou `/fco add`) : demande à ce joueur s'il a l'addon, et l'ajoute à tes contacts
 - `/fco minimap` : affiche ou cache le bouton de la minimap
 - `/fco test` / `/fco test stop` : mode test avec un seul compte (voir plus bas)
 - `/fco debug` : affiche les messages échangés
@@ -177,23 +192,23 @@ chuchotement d'addon envoyé à soi-même revient bien (message dans le chat).
 
 Il faut **deux personnages sur deux comptes** (ou un ami), les deux avec l'addon, dans la même ville.
 
-1. **Les deux** : `/fco` → message « Canal ForeverCraftOrders rejoint (n° X) ».
+1. **Les deux** : `/fco ajouter Prénom Nom` avec le nom de l'autre (ou le cibler) → « X utilise l'addon ».
 2. **Artisan** : ouvrir sa fenêtre de métier une fois → message « N recettes connues enregistrées ».
 3. **Client** : `/fco nouvelle`, cliquer dans « Objet », shift-clic sur un objet que l'artisan sait faire
-   (ou taper son ID), régler compos et pourboire, **Publier**, puis **Entrée** dans le chat.
-   → l'onglet « Mes commandes » passe de « Pas encore publiée » à « Ouverte ».
+   (ou taper son ID), régler compos et pourboire, **Publier** → « envoyée à 1 utilisateur de l'addon en
+   ligne ». En ville, **Entrée** dans le chat l'annonce aussi dans Commerce.
 4. **Artisan** : la commande apparaît dans « Commandes » avec « Tu sais le faire » + un son. **Accepter**.
    → l'artisan la voit dans « Mes travaux », le client reçoit une alerte « X accepte ta commande ».
 5. Tester **Chuchoter**, **Inviter**, puis **Terminée** côté client → l'artisan est prévenu, la ligne disparaît.
    Ou, côté artisan : clic sur la commande dans « Mes travaux » (fenêtre de métier ouverte sur la recette),
    puis **Honorée** → le client est prévenu, la commande se ferme des deux côtés.
-6. Refaire la publication avec « Publier dans : canal ForeverCraftOrders », puis en anglais (options).
+6. Refaire la publication hors ville, sans « Aussi dans Commerce », puis en anglais (options).
 7. Variantes : Abandonner (artisan), Annuler (client), un 3e joueur qui accepte une commande déjà prise,
    `/reload` puis `/fco sync`, le client se déconnecte pendant que l'artisan regarde la liste.
 
 À noter pendant le test (`/fco debug` aide) :
-- la ligne part-elle bien avec l'Entrée, dans Commerce et dans le canal de l'addon ? Un message rouge du serveur ?
-- le canal de l'addon est-il rejoint au premier clic ? Est-il partagé entre Alliance et Horde ?
+- la ligne part-elle bien avec l'Entrée, dans Commerce ? Un message rouge du serveur ?
+- cibler un joueur qui a l'addon en fait-il un contact (`/fco contacts`) ?
 - les chuchotements d'addon passent-ils entre les deux comptes (et entre factions, si possible) ?
 - l'onglet « Mes travaux » et les alertes arrivent-ils côté client et côté artisan ?
 - la fenêtre de métier remplit-elle bien les recettes (sinon : quel métier, quel message) ?
@@ -203,19 +218,16 @@ Il faut **deux personnages sur deux comptes** (ou un ami), les deux avec l'addon
 
 - Aucune garantie sur l'échange : rien n'empêche un joueur de ne pas payer ou de garder les compos.
   Le courrier en contre-remboursement limite le risque.
-- Seuls les joueurs **connectés et dans le même canal** voient une publication en direct ; la synchro
-  et la republication compensent en partie. À la connexion, l'addon demande les commandes en cours à
-  8 utilisateurs de l'addon connectés (il passe au suivant si l'un est absent ou ne répond pas). Chacun
-  renvoie **toutes** les commandes qu'il connaît, une dizaine par message dans un format compact, et lui
-  présente quelques autres utilisateurs. S'il en connaît moins de 8, l'addon complète avec les membres
-  du canal de l'addon (lus dans la liste des canaux du jeu) : un tout nouveau joueur trouve ainsi les
-  autres utilisateurs dès qu'il est dans le canal. Un membre sans l'addon ne voit rien (message d'addon
-  invisible). Seules les commandes qu'au moins un utilisateur connecté a vues passer sont récupérables :
-  le jeu ne donne pas accès aux messages arrivés avant la connexion.
-- Canal de l'addon : le premier joueur qui le crée en est le propriétaire et pourrait y mettre un mot de
-  passe ou bannir des joueurs (l'addon le détecte ; il faut alors changer de nom). D'après les notes de
-  l'addon LayerSwap, le jeu a déjà bloqué des comptes sur un canal personnalisé où passaient des messages
-  cachés d'addon ; ici seules des lignes tapées par les joueurs y passent, mais c'est à surveiller.
+- Une commande ne part en direct qu'aux contacts **connectés** que son auteur connaît ; les autres la
+  reçoivent par la synchro, ou quand ils croisent son auteur ou un contact qui l'a vue. À la connexion,
+  l'addon demande les commandes en cours à 8 contacts (il passe au suivant si l'un est absent ou ne
+  répond pas). Chacun renvoie **toutes** les commandes qu'il connaît, une dizaine par message dans un
+  format compact, et lui présente quelques autres utilisateurs.
+- Un tout nouveau joueur, sans guilde ni amis qui ont l'addon, ne voit rien tant qu'il n'a croisé aucun
+  utilisateur (cible, survol, chat en ville) : il suffit d'en trouver un. `/fco ajouter` aide à démarrer.
+- Les chuchotements d'addon ne passent pas d'une faction à l'autre : chaque faction a son propre réseau.
+- Une diffusion à beaucoup de contacts prend du temps (le jeu limite un addon à environ un message par
+  seconde) ; les réponses (acceptation, confirmation) passent toujours avant.
 - Les compos sont un simple mode (aucune / toutes / en partie), pas une liste détaillée.
 - Les catégories repliées de la fenêtre de métier sont lues (l'addon les ouvre le temps de la lecture
   puis les referme), mais pas les recettes masquées par un filtre de la fenêtre (recherche, « composants
@@ -261,8 +273,9 @@ Simulation de plusieurs clients (réseau, canaux et chat simulés, Lua 5.1) :
 
 Elle couvre la lecture des lignes, publication/acceptation/premier arrivé, abandon, fin, usurpation,
 synchro, propriétaire hors ligne ou sans addon, limite de débit, vérification des listes, expiration,
-langue anglaise, canal de l'addon (connexion au clic, publication réservée à ses membres, quitter,
-renommer, refus, mot de passe), absence de Commerce, noms Forever (nom de famille, pas de royaume),
+langue anglaise, réseau sans canal (joueurs ciblés, guilde, amis, chat, autre faction, option désactivée,
+envoi direct, commande prise ou annulée retirée chez les contacts, salut à la connexion, `/fco ajouter`,
+`/fco contacts`), ancien canal (lu, plus rejoint, quitter, réglages de 0.13), absence de Commerce, noms Forever (nom de famille, pas de royaume),
 mode test, fenêtre de métier classique et catégories repliées, enchantements, annonce de version,
 catalogue (recherche, choix d'un objet ou d'un enchantement), partage des artisans connus,
 bouton de la minimap, traductions complètes, et la construction

@@ -1,4 +1,4 @@
--- ForeverCraftOrder - Options: language, role, where orders are posted, the addon channel.
+-- ForeverCraftOrder - Options: language, role, Trade announces, the addon users' network.
 -- The panel is registered in the game's options (Esc > Options > AddOns); on a client
 -- without that API it opens as a window of its own.
 local ADDON, ns = ...
@@ -51,7 +51,7 @@ local function fillBox(box, text)
   box:SetCursorPosition(0)
 end
 
--- The channel's state changes a moment after a join or a leave.
+-- A player added, or the old channel left: the answer comes a moment later.
 local function refreshSoon()
   C_Timer.After(1, Options.refresh)
   C_Timer.After(3, Options.refresh)
@@ -77,18 +77,18 @@ function Options.refresh()
 
   w.pubLabel:SetText(T("O_PUBLISH"))
   w.trade.label:SetText(T("O_TRADE"))
-  w.trade:SetChecked(s.publishTo ~= "addon")
-  w.addon.label:SetText(T("O_ADDON"))
-  w.addon:SetChecked(s.publishTo == "addon")
+  w.trade:SetChecked(s.announceTrade)
 
-  w.chLabel:SetText(T("O_CHANNEL"))
-  fillBox(w.chName, ns.Channel.name())
-  w.rename:SetText(T("O_RENAME"))
-  local id = ns.Channel.id()
-  w.chStatus:SetText(id and T("O_CH_IN", id) or T("O_CH_OUT"))
-  w.join:SetText(T(id and "O_LEAVE" or "O_JOIN"))
-  w.auto.label:SetText(T("O_AUTOJOIN"))
-  w.auto:SetChecked(s.autoJoin)
+  w.netLabel:SetText(T("O_NETWORK"))
+  w.discover.label:SetText(T("O_DISCOVER"))
+  w.discover:SetChecked(s.discover)
+  local known, online = ns.Network.counts()
+  w.netStatus:SetText(T("O_NET_STATUS", known, online))
+  w.addLabel:SetText(T("O_ADD"))
+  w.add:SetText(T("O_ADD_BTN"))
+  local old = ns.Channel.id()
+  w.leave:SetText(T("O_LEAVE_OLD", ns.Channel.name()))
+  w.leave:SetShown(old ~= nil)
 
   w.hide.label:SetText(T("O_HIDE"))
   w.hide:SetChecked(s.hideChatLines)
@@ -175,47 +175,39 @@ local function build(parent)
   -- where orders are posted
   w.pubLabel = label(panel, "GameFontNormal")
   w.pubLabel:SetPoint("TOPLEFT", 16, -160)
-  w.trade = check(panel, 24, -178, function() s.publishTo = "trade" end)
-  w.addon = check(panel, 24, -202, function()
-    s.publishTo = "addon"
-    ns.Channel.join()
-    refreshSoon()
-  end)
+  w.trade = check(panel, 24, -178, function(self) s.announceTrade = self:GetChecked() and true or false end)
 
-  -- the addon channel
-  w.chLabel = label(panel, "GameFontNormal")
-  w.chLabel:SetPoint("TOPLEFT", 16, -238)
-  w.chName = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-  w.chName:SetSize(190, 20)
-  w.chName:SetPoint("TOPLEFT", 30, -258)
-  w.chName:SetAutoFocus(false)
-  w.chName:SetMaxLetters(30)
-  w.chName:SetScript("OnEscapePressed", function(self) self:ClearFocus(); Options.refresh() end)
-  w.chName:SetScript("OnEnterPressed", function(self)
-    self:ClearFocus()
-    ns.Channel.rename(self:GetText())
-    Options.refresh()
-    refreshSoon()
-  end)
-  w.rename = button(panel, 90, function()
-    w.chName:ClearFocus()
-    ns.Channel.rename(w.chName:GetText())
-    refreshSoon()
-  end)
-  w.rename:SetPoint("LEFT", w.chName, "RIGHT", 8, 0)
-  w.join = button(panel, 100, function()
-    if ns.Channel.id() then
-      ns.Channel.leave()
-    else
-      s.autoJoin = true
-      ns.Channel.join()
+  -- the addon users: how they are found, adding one by name
+  w.netLabel = label(panel, "GameFontNormal")
+  w.netLabel:SetPoint("TOPLEFT", 16, -212)
+  w.discover = check(panel, 24, -230, function(self) s.discover = self:GetChecked() and true or false end)
+  w.addLabel = label(panel, "GameFontHighlightSmall")
+  w.addLabel:SetPoint("TOPLEFT", 30, -264)
+  w.name = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+  w.name:SetSize(170, 20)
+  w.name:SetPoint("LEFT", w.addLabel, "RIGHT", 10, 0)
+  w.name:SetAutoFocus(false)
+  w.name:SetMaxLetters(48)
+  local function add()
+    local typed = w.name:GetText()
+    w.name:ClearFocus()
+    if typed ~= "" then
+      ns.Network.add(typed)
+      w.name:SetText("")
+      C_Timer.After(11, Options.refresh)
     end
+  end
+  w.name:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  w.name:SetScript("OnEnterPressed", add)
+  w.add = button(panel, 90, add)
+  w.add:SetPoint("LEFT", w.name, "RIGHT", 8, 0)
+  w.netStatus = label(panel, "GameFontHighlightSmall")
+  w.netStatus:SetPoint("TOPLEFT", 30, -290)
+  w.leave = button(panel, 240, function()
+    ns.Channel.leave()
     refreshSoon()
   end)
-  w.join:SetPoint("LEFT", w.rename, "RIGHT", 6, 0)
-  w.chStatus = label(panel, "GameFontHighlightSmall")
-  w.chStatus:SetPoint("LEFT", w.join, "RIGHT", 10, 0)
-  w.auto = check(panel, 24, -286, function(self) s.autoJoin = self:GetChecked() and true or false end)
+  w.leave:SetPoint("LEFT", w.netStatus, "RIGHT", 12, 0)
 
   -- display
   w.hide = check(panel, 24, -324, function(self) s.hideChatLines = self:GetChecked() and true or false end)

@@ -14,9 +14,8 @@ ns.MAX_TIP = 100000         -- gold
 
 local DEFAULTS = {
   language = nil,           -- "FR" or "EN"; nil = the game's language
-  publishTo = "trade",      -- "trade" (Trade channel) or "addon" (the addon's own channel)
-  channelName = "ForeverCraftOrders",
-  autoJoin = true,          -- join the addon channel on the first click in the addon
+  announceTrade = true,     -- an order or offer is also put in the chat box for Trade (in a city)
+  discover = true,          -- look for addon users among the players crossed (Network.lua)
   expireMinutes = 60,       -- an order nobody re-posted is hidden from others after this
   hideChatLines = false,    -- hide other players' order lines from the chat windows
   onlyCraftable = false,    -- board shows only what this character can craft
@@ -43,6 +42,26 @@ end
 
 local function bitSet(mask, i) return math.floor(mask / 2 ^ (i - 1)) % 2 == 1 end
 
+-- Transmutes (Catalog.lua): an order of what only a transmute makes buys the alchemist's
+-- cooldown. For some (Essence of Water: from Earth or from Undeath) the reagents listed
+-- are alternatives: the buyer brings one of them, the mask says which.
+function ns.isTransmute(itemID, spellID)
+  return not spellID and itemID ~= nil and ns.TRANSMUTES ~= nil and ns.TRANSMUTES[itemID] == true
+end
+
+function ns.isChoice(itemID, spellID)
+  return not spellID and itemID ~= nil and ns.REAGENT_CHOICE ~= nil and ns.REAGENT_CHOICE[itemID] == true
+end
+
+-- The reagent the buyer brings for an order of a choice (its item ID), or nil.
+function ns.chosenReagent(o)
+  if not (o.mats == 2 and o.provided and ns.isChoice(o.itemID, o.spellID)) then return nil end
+  for i, r in ipairs(ns.reagents(o.itemID, o.spellID) or {}) do
+    if bitSet(o.provided, i) then return r.id end
+  end
+  return nil
+end
+
 -- Whether the buyer gives reagent i of order o: true, false, or nil (not said).
 function ns.givesReagent(o, i)
   if o.mats == 1 then return true end
@@ -64,6 +83,16 @@ end
 function ns.matsText(m, o)
   if m == 2 and o and o.provided then
     local list = ns.reagents(o.itemID, o.spellID)
+    if list and ns.isChoice(o.itemID, o.spellID) then
+      -- "compos fournies (Essence de terre)"
+      local names = {}
+      for i, r in ipairs(list) do
+        if bitSet(o.provided, i) then names[#names + 1] = ns.itemName(r.id) or "?" end
+      end
+      if #names > 0 and not table.concat(names, ""):find("?", 1, true) then
+        return ns.T("MATS_CHOICE", table.concat(names, ", "))
+      end
+    end
     if list then
       local n = 0
       for i = 1, #list do if bitSet(o.provided, i) then n = n + 1 end end
@@ -160,6 +189,18 @@ function ns.me()
     end
   end
   return ns._me
+end
+
+-- Another player's name, the way whispers take it ("First Surname" on Forever), or nil.
+function ns.unitName(unit)
+  if type(UnitName) ~= "function" then return nil end
+  local ok, first, second = pcall(UnitName, unit)
+  first, second = ok and ns.str(first), ok and ns.str(second)
+  if not first or first == "" or first == UNKNOWNOBJECT then return nil end
+  if second and second ~= "" then
+    return first .. (ns.FOREVER and surnameSeparator() or "-") .. second
+  end
+  return ns.normName(first)
 end
 
 -- Is this chat line ours? The sender's GUID says it for sure; the name is the fallback.
@@ -298,6 +339,13 @@ function ns.craftLink(o)
   return ns.itemLink(o.itemID)
 end
 
+-- "Transmutation : [Barre d'arcanite]" for a transmute, the text alone otherwise.
+function ns.craftLabel(o, text)
+  text = text or ns.craftLink(o)
+  if text and ns.isTransmute(o.itemID, o.spellID) then return ns.T("TRANSMUTE_LABEL", text) end
+  return text
+end
+
 function ns.craftIcon(o)
   if o.spellID then
     local ok, icon = pcall(GetSpellTextureF or function() end, o.spellID)
@@ -386,6 +434,9 @@ ns.on("ADDON_LOADED", function(name)
   for k, v in pairs(DEFAULTS) do
     if db.settings[k] == nil then db.settings[k] = v end
   end
+  -- up to 0.13: the addon's own channel (gone, the orders travel from addon to addon); its
+  -- name stays, for the player who is still in it (see Channel.lua)
+  db.settings.publishTo, db.settings.autoJoin = nil, nil
   db.chars = db.chars or {}
   db.peers = db.peers or {}   -- [Name-Realm] = last time we heard from them (server time)
   db.seen = db.seen or {}     -- other players' orders, [Owner-Realm#id] = order
@@ -452,15 +503,15 @@ end)
 -- Slash commands and the addon compartment
 
 local function help()
-  for _, k in ipairs({ "HELP_OPEN", "HELP_NEW", "HELP_OPTIONS", "HELP_SETUP", "HELP_CATALOG", "HELP_SYNC", "HELP_MINIMAP", "HELP_TEST", "HELP_DEBUG" }) do ns.say(ns.T(k)) end
+  for _, k in ipairs({ "HELP_OPEN", "HELP_NEW", "HELP_OPTIONS", "HELP_SETUP", "HELP_CATALOG", "HELP_SYNC", "HELP_CONTACTS", "HELP_ADD", "HELP_MINIMAP", "HELP_TEST", "HELP_DEBUG" }) do ns.say(ns.T(k)) end
 end
 
--- A slash command is typed and sent with Enter: a hardware event, like a click, so the
--- addon channel may be joined from here.
 SLASH_FOREVERCRAFTORDER1 = "/fco"
 SLASH_FOREVERCRAFTORDER2 = "/commandes"
-SlashCmdList.FOREVERCRAFTORDER = function(msg)
-  msg = (msg or ""):lower():match("^%s*(.-)%s*$")
+SlashCmdList.FOREVERCRAFTORDER = function(raw)
+  raw = (raw or ""):match("^%s*(.-)%s*$")
+  local msg = raw:lower()
+  local word, rest = raw:match("^(%S+)%s+(.+)$")
   if msg == "" then
     if ns.UI then ns.UI.toggle() end
   elseif msg == "new" or msg == "nouvelle" then
@@ -478,8 +529,13 @@ SlashCmdList.FOREVERCRAFTORDER = function(msg)
   elseif msg == "test stop" or msg == "stop" then
     ns.Test.stop()
   elseif msg == "sync" then
-    ns.Channel.maybeAutoJoin()
     ns.Orders.requestSync(true)
+  elseif msg == "contacts" or msg == "reseau" or msg == "réseau" or msg == "network" then
+    ns.Network.report()
+  elseif word and (word:lower() == "ajouter" or word:lower() == "add") then
+    ns.Network.add(rest)
+  elseif msg == "ajouter" or msg == "add" then
+    ns.say(ns.T("NET_ADD_USAGE"))
   elseif msg == "debug" then
     ForeverCraftOrderDB.debug = not ForeverCraftOrderDB.debug
     ns.say(ns.T(ForeverCraftOrderDB.debug and "DEBUG_ON" or "DEBUG_OFF"))

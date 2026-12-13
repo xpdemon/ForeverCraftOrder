@@ -1,7 +1,7 @@
 -- ForeverCraftOrder - Setup: a short assistant for the first settings. It opens by itself the
 -- first time a character logs in with the addon, and again from the options or /fco assistant.
 --   1. the language, and what this character comes for: crafter, buyer or both (ns.role)
---   2. where its lines are posted (Trade or the addon's channel), and joining that channel
+--   2. whether orders are also announced in Trade, and how the other addon users are found
 --   3. what to do next, for that role
 -- Every choice applies at once; closing the window keeps them.
 local ADDON, ns = ...
@@ -62,10 +62,10 @@ local function heading(parent, y)
   return fs
 end
 
--- The channel's state changes a moment after a join.
+-- A player added: the answer comes a moment later.
 local function refreshSoon()
   C_Timer.After(1, function() Setup.refresh() end)
-  C_Timer.After(3, function() Setup.refresh() end)
+  C_Timer.After(11, function() Setup.refresh() end)
 end
 
 local function setRole(role)
@@ -76,29 +76,19 @@ local function setRole(role)
 end
 
 local function setTarget(where)
-  local s = ns.db.settings
-  s.publishTo = where
-  if where == "addon" then
-    s.autoJoin = true
-    ns.Channel.join()
-    refreshSoon()
-  end
+  ns.db.settings.announceTrade = where == "trade"
   Setup.refresh()
   ns.refresh()
 end
 
--- The name typed (if changed), then joining it.
-local function joinChannel()
-  w.chName:ClearFocus()
-  local typed = w.chName:GetText()
-  if typed ~= "" and typed:lower() ~= ns.Channel.name():lower() then
-    ns.Channel.rename(typed)
-  else
-    ns.Channel.join()
-  end
-  ns.db.settings.autoJoin = true
+-- The name typed: asked whether it runs the addon.
+local function addPlayer()
+  w.name:ClearFocus()
+  local typed = w.name:GetText()
+  if typed == "" then return end
+  ns.Network.add(typed)
+  w.name:SetText("")
   refreshSoon()
-  Setup.refresh()
 end
 
 -- ---------------------------------------------------------------------------
@@ -140,23 +130,23 @@ local function buildPage2(p)
     c:SetPoint("TOPLEFT", 24 + (i - 1) * (cw + 10), -128)
     w.targets[where] = c
   end
-  w.chLabel = Th.text(p, Th.F.muted)
-  w.chLabel:SetPoint("TOPLEFT", 24, -264)
-  w.chName = Th.input(p, 190)
-  w.chName:SetPoint("TOPLEFT", 24, -282)
-  w.chName:SetMaxLetters(30)
-  w.chName:SetScript("OnEnterPressed", joinChannel)
-  w.join = Th.button(p, 110, nil, "secondary")
-  w.join:SetPoint("LEFT", w.chName, "RIGHT", 8, 0)
-  w.join:SetScript("OnClick", joinChannel)
-  w.chStatus = Th.text(p, Th.F.small)
-  w.chStatus:SetPoint("LEFT", w.join, "RIGHT", 12, 0)
-  w.auto = Th.chip(p, function()
-    ns.db.settings.autoJoin = not ns.db.settings.autoJoin
+  w.discover = Th.chip(p, function()
+    ns.db.settings.discover = not ns.db.settings.discover
     Setup.refresh()
   end)
-  w.auto:SetPoint("TOPLEFT", 24, -318)
-  w.tip = paragraph(p, -356, Th.F.muted)
+  w.discover:SetPoint("TOPLEFT", 24, -252)
+  w.addLabel = Th.text(p, Th.F.muted)
+  w.addLabel:SetPoint("TOPLEFT", 24, -286)
+  w.name = Th.input(p, 190)
+  w.name:SetPoint("TOPLEFT", 24, -304)
+  w.name:SetMaxLetters(48)
+  w.name:SetScript("OnEnterPressed", addPlayer)
+  w.add = Th.button(p, 110, nil, "secondary")
+  w.add:SetPoint("LEFT", w.name, "RIGHT", 8, 0)
+  w.add:SetScript("OnClick", addPlayer)
+  w.netStatus = Th.text(p, Th.F.small)
+  w.netStatus:SetPoint("LEFT", w.add, "RIGHT", 12, 0)
+  w.tip = paragraph(p, -342, Th.F.muted)
 end
 
 local function buildPage3(p)
@@ -227,20 +217,18 @@ function Setup.refresh()
     setCard(w.roles[r], T("ROLE_" .. r), T("ROLE_" .. r .. "_DESC"), chosen == r)
   end
 
-  -- 2. where to post, the channel
+  -- 2. Trade too or not, finding the others
   w.h2:SetText(T("SETUP_WHERE"))
   w.where:SetText(T("SETUP_WHERE_INTRO"))
-  local toAddon = s.publishTo == "addon"
-  setCard(w.targets.trade, T("SETUP_TRADE"), T("SETUP_TRADE_DESC"), not toAddon)
-  setCard(w.targets.addon, T("SETUP_ADDON", ns.Channel.name()), T("SETUP_ADDON_DESC"), toAddon)
-  w.chLabel:SetText(T("O_CHANNEL"))
-  if not w.chName:HasFocus() then w.chName:SetText(ns.Channel.name()) end
-  local id = ns.Channel.id()
-  w.join:SetText(T("O_JOIN"))
-  w.join:SetEnabled(id == nil)
-  w.chStatus:SetText(id and T("O_CH_IN", id) or T("O_CH_OUT"))
-  Th.setChip(w.auto, T("SETUP_AUTOJOIN"), s.autoJoin and true or false)
-  w.tip:SetText(T("SETUP_CHANNEL_TIP"))
+  local trade = s.announceTrade and true or false
+  setCard(w.targets.trade, T("SETUP_TRADE"), T("SETUP_TRADE_DESC"), trade)
+  setCard(w.targets.addon, T("SETUP_ADDON"), T("SETUP_ADDON_DESC"), not trade)
+  Th.setChip(w.discover, T("SETUP_DISCOVER"), s.discover and true or false)
+  w.addLabel:SetText(T("O_ADD"))
+  w.add:SetText(T("O_ADD_BTN"))
+  local known, online = ns.Network.counts()
+  w.netStatus:SetText(T("O_NET_STATUS", known, online))
+  w.tip:SetText(T("SETUP_NET_TIP"))
 
   -- 3. what next
   w.h3:SetText(T("SETUP_READY"))

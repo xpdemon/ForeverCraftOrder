@@ -1,7 +1,8 @@
 -- ForeverCraftOrder - Offers: a crafter offers to make one recipe, for a price.
 --
--- An offer is posted like an order: a chat line the player sends with Enter (Chat.lua),
--- with its own tag <FCO+...>. Only a recipe this character knows can be offered, and the
+-- An offer is posted like an order: sent to the addon users online (V, from its owner, see
+-- Network.lua), and announced in Trade by a chat line the player sends with Enter (Chat.lua,
+-- an option), with its own tag <FCO+...>. Only a recipe this character knows can be offered, and the
 -- time before it can be made again (transmutes...) goes with it, so buyers see when.
 -- Other players' offers are kept like orders and relayed by the sync (answer to "S:3"):
 --   V:<owner>:<offer>,<offer>:<owner>:...
@@ -107,7 +108,17 @@ function Offers.repostIn(o)
   return math.max(0, REPOST_GAP - (ns.now() - o.postedAt))
 end
 
--- Puts the offer's line in the chat box; false if it is too soon.
+-- Our open offers (not expired, not reserved).
+function Offers.openOwn()
+  local list = {}
+  for _, o in pairs(own()) do
+    if o.status == "open" and not Offers.isExpired(o) and not Offers.reservedBy(o) then list[#list + 1] = o end
+  end
+  return list
+end
+
+-- Posts the offer: open, sent to the users online, its line in the chat box for Trade
+-- (option); false if it is too soon.
 function Offers.publish(o)
   local wait = Offers.repostIn(o)
   if wait > 0 then
@@ -115,7 +126,12 @@ function Offers.publish(o)
     return false
   end
   o.wait = ns.Recipes.cooldownLeft(o.itemID, o.spellID)
-  return ns.Chat.publish(o)
+  o.status, o.postedAt, o.owner = "open", ns.now(), ns.me()
+  local n = ns.Network.push(ns.Orders.batches({ o }, ns.now(), "V", Offers.pack))
+  ns.say(ns.T(n > 0 and "OFFER_PUBLISHED_NET" or "OFFER_PUBLISHED_NOBODY", o.link or "?", n))
+  ns.Chat.publish(o)
+  ns.refresh()
+  return true
 end
 
 -- Returns the offer, or nil and the reason. An enchant: itemID nil, spellID given.
@@ -178,11 +194,14 @@ function Offers.jobClosed(owner, id)
 end
 
 function Offers.remove(id)
+  local o = own()[id]
   own()[id] = nil
+  -- the users online may have it in their list
+  if o and o.status == "open" then ns.Network.push({ "NV:" .. id .. ":unknown" }) end
   ns.refresh()
 end
 
--- Our own line came back from the server: it went out.
+-- Our own line came back from the server: it went out in Trade.
 function Offers.onOwnEcho(p)
   local o = own()[p.id]
   if not o then return end
@@ -205,7 +224,7 @@ local function recheck(s)
 end
 
 -- p: { id, itemID or spellID, link, price, mats, provided, wait (seconds, from postedAt)
--- or readyAt }; via "chat" (seen live) or "sync" (relayed).
+-- or readyAt }; via "chat" (seen live), "push" (sent by its owner) or "sync" (relayed).
 function Offers.onSeen(owner, p, via, postedAt, quiet)
   local k = key(owner, p.id)
   local s = seen()[k]
@@ -220,8 +239,9 @@ function Offers.onSeen(owner, p, via, postedAt, quiet)
   s.link = p.link or s.link
   s.postedAt, s.via = postedAt, via
   s.readyAt = p.readyAt or (postedAt + (p.wait or 0))
-  if via == "chat" then
+  if via == "chat" or via == "push" then
     ns.Orders.addPeer(owner)
+    if ns.Artisans then ns.Artisans.heard(owner) end -- online, it just posted
     -- posted again: it stands again, whatever we heard before (unless we hold it now)
     if s.state and s.state ~= "pending" and not Offers.holding(owner, p.id) then s.state = nil end
     recheck(s)
@@ -288,10 +308,7 @@ function Offers.unpack(s, now)
 end
 
 function Offers.sendTo(target)
-  local list = {}
-  for _, o in pairs(own()) do
-    if o.status == "open" and not Offers.isExpired(o) and not Offers.reservedBy(o) then list[#list + 1] = o end
-  end
+  local list = Offers.openOwn()
   for _, s in ipairs(Offers.board()) do
     if s.owner ~= target and #list < SHARE_MAX then list[#list + 1] = s end
   end
@@ -309,7 +326,7 @@ ns.Comm.register("V", function(sender, f)
     postedAt = math.min(postedAt, now)
     if now - postedAt > ns.Orders.expireSeconds() then return end
     p.link = p.spellID and ns.spellLink(p.spellID) or ns.itemLink(p.itemID)
-    Offers.onSeen(owner, p, "sync", postedAt, true)
+    Offers.onSeen(owner, p, owner == sender and "push" or "sync", postedAt, true)
     any = true
   end)
   if any then ns.refresh() end
@@ -467,6 +484,10 @@ ns.onReady(function()
   end
   for _, s in pairs(seen()) do
     if s.state == "pending" then s.state = nil end
+  end
+  for _, o in pairs(own()) do
+    -- up to 0.13 an offer waited for its line in the chat
+    if o.status == "draft" then o.status, o.postedAt = "open", o.createdAt end
   end
   Offers.cleanup()
   C_Timer.NewTicker(60, Offers.cleanup)

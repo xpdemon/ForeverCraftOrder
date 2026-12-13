@@ -5,7 +5,7 @@
 
 local ADDON_DIR = (arg and arg[1]) or "ForeverCraftOrder"
 local FILES = { "Core.lua", "Locales.lua", "Comm.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua",
-                "Catalog.lua", "Crafters.lua", "Artisans.lua", "Offers.lua" }
+                "Catalog.lua", "Crafters.lua", "Artisans.lua", "Network.lua", "Offers.lua" }
 local UI_FILES = { "Theme.lua", "UI.lua", "Browse.lua", "Options.lua", "Setup.lua", "Minimap.lua" }
 
 -- ---------------------------------------------------------------------------
@@ -76,7 +76,8 @@ local function newClient(name, opts)
   opts = opts or {}
   -- Forever: no realm, "First Surname" in chat and whispers; UnitName gives the surname 2nd
   local full = opts.forever and (name .. " " .. opts.surname) or (name .. "-Realm")
-  local c = { name = name, full = full, frames = {}, log = {}, filters = {}, online = true,
+  local c = { name = name, full = full, frames = {}, log = {}, filters = {}, online = true, opts = opts,
+              units = {},  -- [unit] = another client: "target", "mouseover", "party1"...
               addon = opts.addon ~= false, throttleNext = 0, recipes = opts.recipes,
               channels = opts.noTrade and {} or { { id = 2, name = "Commerce - Ville" } },
               channelRefuse = opts.channelRefuse, joins = 0 }
@@ -96,14 +97,39 @@ local function newClient(name, opts)
   env.GetServerTime = function() return W.server end
   env.time = function() return W.server end
   env.GetBuildInfo = function() return "1.60.1", "1", "Dec 2026", opts.forever and 16001 or 110200 end
-  env.UnitName = function()
+  env.UnitName = function(unit)
+    if unit and unit ~= "player" then
+      local o = c.units[unit]
+      if not o then return nil end
+      if o.opts.forever and not o.opts.noSurname then return o.name, o.opts.surname end
+      return o.name
+    end
     if opts.forever and not opts.noSurname then return name, opts.surname end
     return name
   end
+  env.UnitExists = function(unit) return unit == "player" or c.units[unit] ~= nil end
+  env.UnitIsPlayer = function(unit) return unit == "player" or c.units[unit] ~= nil end
+  env.UnitIsUnit = function(a, b) return a == b end
+  env.UnitFactionGroup = function(unit)
+    local o = (unit == "player") and c or c.units[unit]
+    return o and (o.opts.faction or "Alliance") or nil
+  end
+  -- guild and friends: { { name = "Name-Realm", online = true }, ... }
+  env.GetNumGuildMembers = function() return opts.guild and #opts.guild or 0 end
+  env.GetGuildRosterInfo = function(i)
+    local g = opts.guild[i]
+    return g.name, "Membre", 2, 60, "Guerrier", "Zone", "", "", g.online
+  end
+  env.C_FriendList = {
+    GetNumFriends = function() return opts.friends and #opts.friends or 0 end,
+    GetFriendInfoByIndex = function(i) local f = opts.friends[i]; return { name = f.name, connected = f.online } end,
+  }
+  env.GetNumGroupMembers = function() return c.group or 0 end
+  env.IsInRaid = function() return false end
   env.UnitGUID = function() return "Player-" .. c.full end
   env.GetNormalizedRealmName = function() return opts.forever and "" or "Realm" end
   env.GetRealmName = function() return opts.forever and "" or "Realm" end
-  env.IsInGuild = function() return false end
+  env.IsInGuild = function() return opts.guild ~= nil end
   env.GetLocale = function() return opts.locale or "frFR" end
   -- the .toc's version: nil = "@project-version@" not replaced (the sources: "dev")
   env.C_AddOns = { GetAddOnMetadata = function(_, k) if k == "Version" then return opts.version end end }
@@ -158,7 +184,7 @@ local function newClient(name, opts)
     local ch = c.channels[i - 1]
     if c.selectedLine ~= i or not ch then return nil end
     local m = membersOf(ch.name)[r]
-    if m then return m.full, false, false, "Player-" .. m.full end
+    if m then return m.full, r == 1, false, "Player-" .. m.full end -- the first one owns it
   end
   env.StaticPopup_Hide = function() end
   env.DEFAULT_CHAT_FRAME = {}
@@ -200,6 +226,9 @@ local function newClient(name, opts)
       if c.throttleNext > 0 then c.throttleNext = c.throttleNext - 1; return 3 end
       c.sent = (c.sent or 0) + 1
       local to = W.clients[target]
+      if not to then -- as in the game: a name in any case
+        for k, v in pairs(W.clients) do if k:lower() == tostring(target):lower() then to = v end end
+      end
       W.mail[#W.mail + 1] = function()
         if to and to.online then
           if to.addon and to.prefix == prefix then fire(to, "CHAT_MSG_ADDON", prefix, msg, "WHISPER", c.full) end
@@ -286,6 +315,11 @@ local function newClient(name, opts)
       local r = visible()[i]
       return r and r.cd
     end
+    -- the reagents of a line (only listed for the tests that need them)
+    env.GetTradeSkillReagentItemLink = function(i, j)
+      local r = visible()[i]
+      return r and r.reagents and r.reagents[j] and itemLink(r.reagents[j]) or nil
+    end
     -- the game sends an update event at once: the addon must not read again in a loop
     env.ExpandTradeSkillSubClass = function(i)
       c.expandCalls = c.expandCalls + 1
@@ -360,7 +394,7 @@ local function pressEnter(c, wantChannel)
   return chName
 end
 
-local function lastLog(c) return c.log[#c.log] or "" end
+local function lastLog(c, back) return c.log[#c.log - (back or 1) + 1] or "" end
 
 -- ---------------------------------------------------------------------------
 -- checks
@@ -434,12 +468,12 @@ do
   check(carol.ns.Recipes.canCraft(2000) == nil, "Carol : métier jamais ouvert = inconnu")
 
   local o = alice.ns.Orders.create(2000, itemLink(2000), 2, 1, 5)
-  check(o and o.status == "draft", "commande créée en brouillon")
+  check(o and o.status == "open" and o.postedAt, "commande ouverte dès sa création, sans attendre le chat")
   advance(0.1)
-  check(alice.box and alice.box:find("^/2 Cherche artisan"), "la ligne attend dans la barre de chat, canal Commerce")
-  check(#boardOf(bob) == 0, "rien n'est visible avant Entrée")
+  check(alice.box and alice.box:find("^/2 Cherche artisan"), "l'annonce pour Commerce attend dans la barre de chat")
+  check(#boardOf(bob) == 0, "Alice ne connaît encore personne : rien n'arrive avant Entrée")
   pressEnter(alice)
-  check(o.status == "open" and o.postedAt, "l'écho de la ligne ouvre la commande")
+  check(o.status == "open" and o.postedAt, "l'écho de la ligne la garde ouverte")
   check(#boardOf(bob) == 1 and #boardOf(carol) == 1, "Bob et Carol voient la commande")
   check(lastLog(bob):find("Nouvelle commande que tu peux réaliser", 1, true), "Bob est prévenu (il sait la faire)")
   check(not lastLog(carol):find("Nouvelle commande", 1, true), "Carol n'est pas prévenue")
@@ -608,7 +642,8 @@ do
   check(#boardOf(dave) == 0, "Dave arrive : liste vide")
   advance(25)  -- the login sync runs after 20 s
   local s = onlyOrder(dave)
-  check(s and s.owner == alice.full and s.via == "sync" and s.qty == 3 and s.tip == 10, "Dave reçoit la commande d'Alice relayée par Bob")
+  check(s and s.owner == alice.full and (s.via == "sync" or s.via == "push") and s.qty == 3 and s.tip == 10,
+    "Dave reçoit la commande d'Alice (Bob la relaie, et lui présente Alice)")
   check(s and s.link == itemLink(2000), "le lien est reconstruit depuis l'ID")
   dave.ns.Orders.accept(alice.full .. "#" .. o.id)
   advance(0.5)
@@ -622,7 +657,7 @@ do
   advance(0.5)
 end
 
-section("Synchronisation : un nouveau venu trouve les autres dans le canal de l'addon")
+section("Synchronisation : un joueur resté dans l'ancien canal y trouve les autres")
 do
   -- in the channel: a veteran with an order, a player without the addon, a quiet addon user
   local vet = newClient("Veteran", { noTrade = true, db = { chars = { ["Veteran-Realm"] = { orders = {
@@ -631,7 +666,8 @@ do
   local mute = newClient("Muet", { noTrade = true, addon = false })
   local quiet = newClient("Discret", { noTrade = true })
   local newb = newClient("Nouveau", { noTrade = true })
-  for _, c in ipairs({ vet, mute, quiet, newb }) do c.ns.Channel.join() end
+  -- the game rejoins them by themselves: the addon no longer joins any channel
+  for _, c in ipairs({ vet, mute, quiet, newb }) do c.channels[#c.channels + 1] = { id = 5, name = "ForeverCraftOrders" } end
   advance(1)
   check(newb.ns.Channel.id() ~= nil and next(newb.ns.db.peers) == nil, "le nouveau est dans le canal et ne connaît personne")
   local got
@@ -648,11 +684,11 @@ do
   newb.ns.Orders.requestSync(true)
   advance(15)
   local s = newb.ns.db.seen[vet.full .. "#vv11"]
-  check(s and s.via == "sync" and s.qty == 2 and s.tip == 4, "synchro : la commande du vétéran arrive via le canal")
+  check(s and (s.via == "sync" or s.via == "push") and s.qty == 2 and s.tip == 4, "synchro : la commande du vétéran arrive via le canal")
   check(newb.ns.db.peers[vet.full] and newb.ns.db.peers[quiet.full], "le vétéran et l'utilisateur discret deviennent des contacts")
   check(not newb.ns.db.peers[mute.full], "le joueur sans l'addon n'en devient pas un")
   check(vet.ns.db.peers[newb.full] ~= nil, "le vétéran connaît maintenant le nouveau")
-  check(table.concat(newb.log, " "):find("dont 3 trouvé(s) dans le canal", 1, true) ~= nil, "message : joueurs trouvés dans le canal")
+  check(table.concat(newb.log, " "):find("dont 3 trouvé(s) dans l'ancien canal", 1, true) ~= nil, "message : joueurs trouvés dans l'ancien canal")
 
   -- the channel holds only players without the addon: their silence frees the places
   local alone = newClient("Seul", { noTrade = true })
@@ -662,7 +698,7 @@ do
     mutes[i].channels[#mutes[i].channels + 1] = { id = 5, name = "ForeverCraftOrdersX" }
   end
   alone.ns.db.settings.channelName = "ForeverCraftOrdersX"
-  alone.ns.Channel.join()
+  alone.channels[#alone.channels + 1] = { id = 5, name = "ForeverCraftOrdersX" }
   advance(60) -- the login sync is over
   local before = alone.sent or 0
   alone.ns.Orders.requestSync(true)
@@ -688,7 +724,7 @@ do
   local eve = newClient("Eve", { db = { peers = peers } })
   advance(25)
   local s = onlyOrder(eve)
-  check(s and s.owner == alice.full and s.via == "sync", "5 contacts hors ligne : Eve passe au suivant et reçoit la commande via Bob")
+  check(s and s.owner == alice.full and (s.via == "sync" or s.via == "push"), "5 contacts hors ligne : Eve passe au suivant et reçoit la commande via Bob")
   check((eve.hiddenSystem or 0) >= 5,"les « joueur introuvable » de la synchro restent cachés")
 
   -- Finn knows only Gus, who has seen no order but knows Bob: Gus names him, Finn asks Bob
@@ -906,79 +942,136 @@ do
   en.online = false
 end
 
-section("Canal de l'addon")
+section("Réseau : trouver les utilisateurs de l'addon sans canal")
 do
-  local fred = newClient("Fred", { ui = true })
-  local gina = newClient("Gina", { ui = true })
-  local hank = newClient("Hank")                   -- has the addon, never clicks in it
-  check(fred.ns.Channel.id() == nil, "pas dans le canal au chargement (il faut un clic)")
-  fred.ns.UI.show("board")
-  gina.ns.UI.show("board")
-  advance(1)
-  check(fred.ns.Channel.id() == 5 and gina.ns.Channel.id() == 5, "rejoint au premier clic (option automatique)")
-  check(lastLog(fred):find("ForeverCraftOrders rejoint", 1, true), "message de confirmation")
-  fred.ns.UI.show("mine"); advance(1)
-  check(fred.joins == 1, "une seule demande de connexion")
-
-  fred.ns.db.settings.publishTo = "addon"
-  local o = fred.ns.Orders.create(2000, itemLink(2000), 1, 0, 2)
+  -- Sam runs the addon, knows nobody, and is out of town
+  local sam = newClient("Sam", { noTrade = true })
+  local so = sam.ns.Orders.create(2000, itemLink(2000), 2, 0, 3)
   advance(0.1)
-  check(fred.box and fred.box:find("^/5 Cherche artisan"), "la ligne vise le canal de l'addon (n° 5)")
-  pressEnter(fred, "ForeverCraftOrders")
-  local function sees(c)
-    for _, s in ipairs(boardOf(c)) do if s.owner == fred.full and s.id == o.id then return true end end
-    return false
-  end
-  check(sees(gina) and not sees(hank) and not sees(carol), "seuls les membres du canal la voient")
-  check(o.status == "open", "l'écho dans le canal de l'addon ouvre la commande")
+  local said = table.concat(sam.log, "\n")
+  check(so and so.status == "open" and sam.box == nil, "hors ville : la commande est ouverte quand même, rien dans la barre")
+  check(said:find("Aucun utilisateur de l'addon en ligne", 1, true) and said:find("Pas de canal Commerce ici", 1, true),
+    "le joueur est prévenu : personne de connu pour l'instant, pas de Commerce")
 
-  -- someone not in the channel yet who posts there: joins, then the line waits in the box
-  local ivan = newClient("Ivan")
-  ivan.ns.db.settings.publishTo = "addon"
-  ivan.ns.Orders.create(2001, itemLink(2001), 1, 0, 0)
-  advance(0.1)
-  check(ivan.box == nil, "pas encore dans le canal : rien dans la barre")
+  -- Ruth targets Tom (no addon), then Sam
+  local tom = newClient("Tom", { noTrade = true, addon = false })
+  local ruth = newClient("Ruth", { noTrade = true })
+  ruth.units.target = tom
+  fire(ruth, "PLAYER_TARGET_CHANGED")
+  advance(12)
+  check(next(ruth.ns.db.peers) == nil and ruth.ns.db.probed["tom-realm"], "Tom ne répond pas (pas d'addon) : pas un contact, mais retenu comme interrogé")
+  local before = ruth.sent or 0
+  fire(ruth, "PLAYER_TARGET_CHANGED")
+  advance(12)
+  check((ruth.sent or 0) == before, "Tom n'est pas réinterrogé avant une semaine")
+  ruth.units.target = newClient("Zork", { noTrade = true, faction = "Horde" })
+  fire(ruth, "PLAYER_TARGET_CHANGED")
+  advance(12)
+  check((ruth.sent or 0) == before, "un joueur de l'autre faction n'est pas interrogé")
+  ruth.units.target.online = false
+  ruth.units.target = sam
+  fire(ruth, "PLAYER_TARGET_CHANGED")
+  advance(15)
+  check(ruth.ns.db.peers[sam.full] and sam.ns.db.peers[ruth.full], "Sam répond : chacun devient le contact de l'autre")
+  local s = ruth.ns.db.seen[sam.full .. "#" .. so.id]
+  check(s and s.qty == 2 and s.tip == 3, "Ruth reçoit la commande de Sam (synchro avec le contact trouvé)")
+
+  -- a new order of Sam goes straight to Ruth: no channel, no Enter
+  local so2 = sam.ns.Orders.create(2001, itemLink(2001), 1, 1, 0)
+  advance(5)
+  local s2 = ruth.ns.db.seen[sam.full .. "#" .. so2.id]
+  check(s2 and s2.via == "push", "nouvelle commande de Sam : envoyée directement à Ruth")
+  check(table.concat(sam.log, "\n"):find("envoyée à 1 utilisateur(s) de l'addon en ligne", 1, true) ~= nil, "Sam : « envoyée à 1 utilisateur »")
+  before = sam.sent or 0
+  sam.ns.Orders.republish(so2.id)
+  advance(2)
+  check((sam.sent or 0) == before and lastLog(sam, 2):find("republiée", 1, true), "republiée aussitôt : pas renvoyée (2 min d'écart)" .. (sam.sent or 0) - before)
+
+  -- Vera knows Sam: she takes the order, it leaves Ruth's list without Ruth asking
+  local vera = newClient("Vera", { noTrade = true, db = { peers = { [sam.full] = W.server - 60 } } })
+  advance(25)
+  vera.ns.Orders.accept(sam.full .. "#" .. so2.id)
+  advance(3)
+  check(so2.status == "taken" and so2.taker == vera.full, "Vera la prend")
+  check(s2.state == "refused" and #boardOf(ruth) == 1, "prise : elle quitte la liste de Ruth")
+  sam.ns.Orders.cancel(so.id)
+  advance(3)
+  check(ruth.ns.db.seen[sam.full .. "#" .. so.id] == nil and #boardOf(ruth) == 0, "annulée : elle disparaît chez Ruth")
+
+  -- a user greeted at login gets our open orders at once
+  local ro = ruth.ns.Orders.create(2002, itemLink(2002), 1, 0, 1)
+  local will = newClient("Will", { noTrade = true, db = { peers = { [ruth.full] = W.server - 3600 } } })
   advance(1)
-  check(ivan.box and ivan.box:find("^/5 "), "après la connexion au canal, la ligne attend l'Entrée")
-  ivan.box = nil
+  check(will.ns.Network.hello() == 1, "Will salue le contact qu'il connaît")
+  advance(5)
+  local w1 = will.ns.db.seen[ruth.full .. "#" .. ro.id]
+  check(w1 and w1.via == "push" and will.ns.Artisans.onlineState(ruth.full) == "online", "Ruth est en ligne, et lui envoie aussitôt sa commande ouverte")
 
-  fred.ns.Channel.leave()
-  check(fred.ns.Channel.id() == nil and fred.ns.db.settings.autoJoin == false and fred.ns.db.settings.publishTo == "trade",
-    "Quitter : hors du canal, plus de connexion auto, publication remise sur Commerce")
-  fred.ns.UI.show("board"); advance(1)
-  check(fred.ns.Channel.id() == nil, "un clic ne le fait pas revenir")
+  -- /fco ajouter, /fco contacts
+  local yann = newClient("Yann", { noTrade = true })
+  local n0 = #ruth.log
+  ruth.env.SlashCmdList.FOREVERCRAFTORDER("ajouter yann-realm")
+  advance(3)
+  local out = table.concat(ruth.log, "\n", n0 + 1)
+  check(ruth.ns.db.peers[yann.full] and out:find("Yann utilise l'addon", 1, true), "/fco ajouter : Yann répond, il est ajouté")
+  n0 = #ruth.log
+  ruth.env.SlashCmdList.FOREVERCRAFTORDER("ajouter Personne-Realm")
+  advance(11)
+  out = table.concat(ruth.log, "\n", n0 + 1)
+  check(out:find("Pas de réponse de Personne", 1, true) and not ruth.ns.db.peers["Personne-Realm"], "/fco ajouter : pas de réponse, rien d'ajouté")
+  n0 = #ruth.log
+  ruth.env.SlashCmdList.FOREVERCRAFTORDER("contacts")
+  out = table.concat(ruth.log, "\n", n0 + 1)
+  check(out:find("connus : %d+, en ligne maintenant : %d+") and out:find("En ligne :", 1, true), "/fco contacts : connus et en ligne")
 
-  check(fred.ns.Channel.rename("a b") == false and lastLog(fred):find("invalide", 1, true), "nom invalide refusé")
-  check(fred.ns.Channel.rename("AtelierHurlevent") and fred.ns.Channel.name() == "AtelierHurlevent", "nom changé")
-  advance(1)
-  check(fred.ns.Channel.id() == 5, "le nouveau canal est rejoint")
-  fred.online, gina.online, hank.online, ivan.online = false, false, false, false
+  -- the guild, the friends: those online are asked
+  local uma = newClient("Uma", { noTrade = true })
+  local vic = newClient("Vic", { noTrade = true })
+  vic.online = false
+  local fay = newClient("Fay", { noTrade = true })
+  local gil = newClient("Gil", { noTrade = true, guild = { { name = uma.full, online = true }, { name = vic.full, online = false } },
+    friends = { { name = fay.full, online = true } } })
+  advance(20)
+  check(gil.ns.db.peers[uma.full] and gil.ns.db.peers[fay.full], "guilde et amis en ligne : interrogés, ils deviennent des contacts")
+  check(not gil.ns.db.probed[vic.full:lower()], "un membre de guilde hors ligne n'est pas interrogé")
+
+  -- someone talking in a channel; the option off: nobody crossed is asked
+  local wes = newClient("Wes", { noTrade = true })
+  fire(gil, "CHAT_MSG_CHANNEL", "Vends du cuivre", wes.full, "", "1. Général", "", "", 1, 1, "Général")
+  advance(10)
+  check(gil.ns.db.peers[wes.full], "un joueur qui parle dans un canal est interrogé : contact")
+  gil.ns.db.settings.discover = false
+  local xav = newClient("Xav", { noTrade = true })
+  fire(gil, "CHAT_MSG_SAY", "salut", xav.full)
+  gil.units.target = xav
+  fire(gil, "PLAYER_TARGET_CHANGED")
+  advance(10)
+  check(not gil.ns.db.probed[xav.full:lower()], "option désactivée : les joueurs croisés ne sont pas interrogés")
+  for _, c in ipairs({ sam, tom, ruth, vera, will, yann, uma, vic, fay, gil, wes, xav }) do c.online = false end
 end
 
-section("Canal refusé ou introuvable")
+section("Ancien canal : plus rejoint, mais encore lu")
 do
-  local jo = newClient("Jo", { channelRefuse = "BANNED" })
-  jo.ns.db.settings.publishTo = "addon"
-  jo.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
-  advance(6)
-  check(jo.ns.Channel.refused == "BANNED", "le refus du serveur est retenu")
-  check(jo.box == nil, "aucune ligne dans la barre")
-  local said = table.concat(jo.log, "\n")
-  check(said:find("t'a refusé (BANNED)", 1, true) and said:find("Impossible de rejoindre", 1, true), "le joueur est prévenu")
-  local before = jo.joins
-  jo.ns.Channel.maybeAutoJoin()
-  check(jo.joins == before, "plus de tentative automatique après un refus")
-
-  local kim = newClient("Kim")
-  fire(kim, "CHANNEL_PASSWORD_REQUEST", "ForeverCraftOrders")
-  check(kim.ns.Channel.refused == "WRONG_PASSWORD" and lastLog(kim):find("mot de passe", 1, true), "canal protégé par mot de passe : prévenu, rien de tapé")
-
-  local leo = newClient("Leo", { noTrade = true })
-  local o = leo.ns.Orders.create(2000, itemLink(2000), 1, 0, 0)
-  advance(0.1)
-  check(leo.box == nil and lastLog(leo):find("pas dans le canal Commerce", 1, true), "hors ville : pas de Commerce, le joueur est prévenu")
-  check(o.status == "draft", "la commande reste en brouillon (Publier plus tard)")
-  jo.online, kim.online, leo.online = false, false, false
+  local lou = newClient("Lou", { ui = true })
+  lou.ns.UI.show("board")
+  advance(1)
+  check(lou.joins == 0 and lou.ns.Channel.id() == nil, "l'addon ne rejoint plus aucun canal")
+  -- a player of 0.13 posts in the old channel, where the game kept Lou
+  lou.channels[#lou.channels + 1] = { id = 5, name = "ForeverCraftOrders" }
+  local old = newClient("Ancienne", { noTrade = true })
+  old.channels[#old.channels + 1] = { id = 5, name = "ForeverCraftOrders" }
+  old.box = "/5 Cherche artisan : " .. itemLink(2000) .. " <FCO:old1:1:0:0>"
+  pressEnter(old)
+  check(lou.ns.db.seen[old.full .. "#old1"] ~= nil, "une ligne d'une ancienne version dans l'ancien canal est lue")
+  local ok, err = pcall(lou.ns.Options.refresh)
+  check(ok, "options : bouton pour quitter l'ancien canal" .. (ok and "" or (" : " .. tostring(err))))
+  lou.ns.Channel.leave()
+  check(lou.ns.Channel.id() == nil and lastLog(lou):find("ancien canal", 1, true), "Quitter : hors de l'ancien canal")
+  local saved = { publishTo = "addon", autoJoin = true, channelName = "ForeverCraftOrders" }
+  local mig = newClient("Migre", { db = { settings = saved } })
+  check(mig.ns.db.settings.publishTo == nil and mig.ns.db.settings.autoJoin == nil and mig.ns.db.settings.announceTrade == true,
+    "réglages de 0.13 : le canal de publication est oublié, l'annonce dans Commerce reste active")
+  lou.online, old.online, mig.online = false, false, false
 end
 
 section("Noms Forever : nom de famille, pas de royaume")
@@ -1020,6 +1113,7 @@ do
   } })
   local mine = paul.ns.char.orders.ab12
   check(mine and mine.owner == "Paul Roc", "réparation : ma commande retrouvée sous « Paul Roc »")
+  check(mine and mine.status == "open" and mine.postedAt == mine.createdAt, "une commande restée en brouillon (versions jusqu'à 0.13) est ouverte")
   check(paul.ns.db.seen["Paul Roc-#ab12"] == nil and paul.ns.db.seen["Paul Roc#ab12"] == nil, "réparation : ma commande n'est plus vue comme celle d'un autre")
   local z = paul.ns.db.seen["Nora Vent#zz99"]
   check(z and z.owner == "Nora Vent" and z.state == nil, "réparation : la commande de Nora, sans tiret, n'est plus « hors ligne »")
@@ -1381,12 +1475,15 @@ do
   check(#ui.ns.Orders.jobs() == 1 and #ui.ns.Orders.board() >= 1 and mine.status == "open", "données affichées : 1 travail, des commandes, 1 commande perso")
   local ok, err = pcall(ui.env.SlashCmdList.FOREVERCRAFTORDER, "nouvelle")
   check(ok, "/fco nouvelle" .. (ok and "" or (" : " .. tostring(err))))
-  ui.ns.Chat.setTarget("addon")
-  advance(1)
+  ui.ns.db.settings.announceTrade = false
   ok, err = pcall(ui.ns.UI.show, "mine")
-  check(ok and ui.ns.db.settings.publishTo == "addon" and ui.ns.Channel.id() ~= nil, "choix « Canal de l'addon » dans le formulaire" .. (ok and "" or (" : " .. tostring(err))))
-  ui.ns.Chat.setTarget("trade")
-  check(ui.ns.db.settings.publishTo == "trade", "choix « Commerce » dans le formulaire")
+  check(ok, "formulaire sans l'annonce dans Commerce" .. (ok and "" or (" : " .. tostring(err))))
+  local before = #ui.log
+  local o3 = ui.ns.Orders.create(2003, itemLink(2003), 1, 0, 0)
+  advance(0.1)
+  check(o3 and o3.status == "open" and ui.box == nil, "annonce dans Commerce désactivée : rien dans la barre, la commande part quand même")
+  ui.ns.Orders.cancel(o3.id)
+  ui.ns.db.settings.announceTrade = true
   ok, err = pcall(ui.env.SlashCmdList.FOREVERCRAFTORDER, "options")
   check(ok, "/fco options (fenêtre d'options)" .. (ok and "" or (" : " .. tostring(err))))
   ui.ns.db.settings.language = "EN"
@@ -1580,11 +1677,11 @@ do
   o = A.create(12360, itemLink(12360), 5, 1)
   advance(0.1)
   local box = alchi.box or ""
-  check(o and o.status == "draft" and box:find("<FCO+", 1, true) and box:find("5 po", 1, true)
+  check(o and o.status == "open" and box:find("<FCO+", 1, true) and box:find("5 po", 1, true)
     and box:find("compos à apporter", 1, true) and box:find("dispo dans 2 h", 1, true), "la ligne d'offre : " .. box)
   local ordersBefore = #buyer.ns.Orders.board()
   pressEnter(alchi)
-  check(o.status == "open" and lastLog(alchi):find("Offre publiée", 1, true), "l'offre passe en ligne quand la ligne revient")
+  check(o.status == "open" and table.concat(alchi.log, "\n"):find("Offre publiée", 1, true), "l'offre est en ligne dès sa création")
   local s = buyer.ns.Offers.board()[1]
   check(s and s.owner == alchi.full and s.itemID == 12360 and s.price == 5 and s.mats == 1, "l'acheteur voit l'offre")
   check(s and math.abs(buyer.ns.Offers.waitLeft(s) - 7200) <= 60, "et quand elle sera dispo (dans 2 h)")
@@ -1639,7 +1736,7 @@ do
   local late = newClient("Tardif", { db = { peers = { [buyer.full] = W.server } } })
   advance(25)
   s = late.ns.Offers.board()[1]
-  check(s and s.owner == alchi.full and s.via == "sync" and s.price == 5 and math.abs(late.ns.Offers.waitLeft(s) - buyer.ns.Offers.waitLeft(buyer.ns.Offers.board()[1])) <= 2,
+  check(s and s.owner == alchi.full and (s.via == "sync" or s.via == "push") and s.price == 5 and math.abs(late.ns.Offers.waitLeft(s) - buyer.ns.Offers.waitLeft(buyer.ns.Offers.board()[1])) <= 2,
     "synchro : l'offre arrive avec son temps de recharge")
 
   -- gone after an hour without a new post
@@ -1939,6 +2036,84 @@ do
   for _, c in ipairs({ ench, viewer, mute }) do c.online = false end
 end
 
+section("Transmutations : on achète le CD de l'alchimiste")
+do
+  local recipes = { { name = "Transmutations", kind = "header" },
+    { name = "Arcanite", kind = "easy", item = 12360, cd = 36000, reagents = { 12359, 12363 } },
+    { name = "Terre en eau", kind = "easy", item = 7080, reagents = { 7076 } },
+    { name = "Non-mort en eau", kind = "easy", item = 7080, reagents = { 12808 } } }
+  local alch = newClient("Alchimiste", { ui = true, classicRecipes = recipes, profession = "Alchimie" })
+  alch.env.TradeSkillFrame.shown = true
+  fire(alch, "TRADE_SKILL_SHOW"); advance(1)
+  local buyer = newClient("Commanditaire", { ui = true })
+  local N = buyer.ns
+  check(N.isTransmute(12360) and N.isTransmute(7080) and N.isTransmute(7068), "transmutations : arcanite, essences, feu élémentaire")
+  check(not N.isTransmute(3577) and not N.isTransmute(6037), "pas les barres d'or ni de vrai-argent (fondues aussi)")
+  check(N.isChoice(7080) and N.isChoice(7076) and not N.isChoice(12360), "essence d'eau : de la terre ou du non-mort")
+  local list = N.reagents(7080)
+  check(list and #list == 2 and list[1].id == 7076 and list[2].id == 12808, "ses composants : l'un ou l'autre")
+  check(N.craftLabel({ itemID = 12360 }, "[Barre]") == "Transmutation : [Barre]" and N.craftLabel({ itemID = 2862 }, "[P]") == "[P]",
+    "libellé « Transmutation : » seulement pour elles")
+  check(alch.ns.Browse.category({ itemID = 12360 }) == "Transmutation", "catalogue : rangées dans « Transmutation »")
+
+  -- the form: a transmute's mats are the buyer's; an essence, the one brought
+  local UI = N.UI
+  UI.show("mine")
+  UI.setMode("order")
+  UI.setMats(0)
+  UI.useCraft(itemLink(12360)); UI.refresh()
+  local m, mask = UI.formMats()
+  check(m == 1, "arcanite : compos fournies par défaut")
+  UI.useCraft(itemLink(7080)); UI.refresh()
+  m, mask = UI.formMats()
+  check(m == 2 and mask == 1, "essence d'eau : la première essence choisie")
+  UI.toggleReagent(2)
+  m, mask = UI.formMats()
+  check(m == 2 and mask == 2, "un clic sur l'autre : celle-ci seulement")
+  UI.toggleReagent(2)
+  m, mask = UI.formMats()
+  check(m == 0 and mask == 0, "re-clic : aucune")
+  UI.setMats(1)
+  m, mask = UI.formMats()
+  check(m == 2 and mask == 1, "« fournies » : une seule essence")
+
+  -- the order: its line, what the alchemist reads
+  local o = N.Orders.create(7080, itemLink(7080), 2, 2, 3, nil, 2)
+  advance(0.1)
+  check(buyer.box and buyer.box:find("transmutation " .. itemLink(7080), 1, true) ~= nil, "la ligne dit « transmutation »")
+  check(buyer.box:find("compos fournies (Objet 12808)", 1, true) ~= nil, "et quelle essence est apportée")
+  pressEnter(buyer)
+  local s = alch.ns.db.seen[buyer.full .. "#" .. o.id]
+  check(s and alch.ns.chosenReagent(s) == 12808, "l'alchimiste sait quelle essence arrive")
+  local ok, err = pcall(alch.ns.UI.addReagentLines, s)
+  check(ok, "infobulle : l'essence apportée" .. (ok and "" or (" : " .. tostring(err))))
+  local a = N.Orders.create(12360, itemLink(12360), 1, 1, 10)
+  advance(0.1); pressEnter(buyer)
+  -- the board: the alchemist's cooldown
+  alch.ns.UI.show("board")
+  local texts = {}
+  for _, f in ipairs(alch.frames) do
+    local t = rawget(f, "text")
+    if type(t) == "string" then texts[#texts + 1] = t end
+  end
+  local all = table.concat(texts, "\n")
+  check(all:find("Transmutation : " .. itemLink(12360), 1, true) ~= nil, "liste : « Transmutation : [Barre d'arcanite] »")
+  check(all:find("CD dans 10 h", 1, true) ~= nil and all:find("CD prêt", 1, true) ~= nil, "CD de l'arcanite dans 10 h, celui de l'eau prêt")
+  -- the job: the recipe using the essence brought
+  alch.selected = nil
+  alch.ns.Recipes.showRecipe(7080, nil, 2, alch.ns.chosenReagent(s))
+  check(alch.selected and alch.selected.name == "Non-mort en eau", "clic sur le travail : la recette de l'essence apportée")
+  alch.selected = nil
+  alch.ns.Recipes.showRecipe(7080, nil, 1)
+  check(alch.selected and alch.selected.name == "Terre en eau", "sans précision : la première")
+  N.Orders.cancel(o.id); N.Orders.cancel(a.id); advance(0.5)
+  buyer.ns.db.settings.language = "EN"
+  ok, err = pcall(buyer.ns.UI.refresh)
+  check(ok and buyer.ns.Chat.line(a):find("transmute ", 1, true) ~= nil, "en anglais : « transmute »" .. (ok and "" or (" : " .. tostring(err))))
+  buyer.ns.db.settings.language = nil
+  alch.online = false; buyer.online = false
+end
+
 section("Assistant de configuration")
 do
   local c = newClient("Novice", { ui = true })
@@ -1966,12 +2141,12 @@ do
   check(clicked == 1 and c.ns.role() == "buyer", "carte « Acheteur » : le rôle est choisi")
   for _, f in ipairs(c.frames) do
     local t = rawget(f, "title")
-    if t and type(t) == "table" and rawget(t, "text") == c.ns.T("SETUP_ADDON", c.ns.Channel.name()) and f.scripts.OnClick then
+    if t and type(t) == "table" and rawget(t, "text") == c.ns.T("SETUP_ADDON") and f.scripts.OnClick then
       f.scripts.OnClick(f)
     end
   end
   advance(2)
-  check(c.ns.db.settings.publishTo == "addon" and c.ns.Channel.id() ~= nil, "carte « Canal de l'addon » : choisi et rejoint")
+  check(c.ns.db.settings.announceTrade == false and c.ns.Channel.id() == nil, "carte « Addon seulement » : plus d'annonce dans Commerce, aucun canal rejoint")
   ok, err = pcall(S.finish)
   check(ok and c.ns.db.setupDone and not S.needed(), "Terminer : l'assistant ne revient plus" .. (ok and "" or (" : " .. tostring(err))))
   -- a character that never chose: closing keeps "both"
@@ -1994,7 +2169,7 @@ do
   check(#missing == 0, "aucune clé manquante " .. table.concat(missing, " "))
   -- every T("KEY") used in the code exists
   local used = {}
-  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "Theme.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua", "Offers.lua", "Artisans.lua", "Setup.lua" }) do
+  for _, file in ipairs({ "Core.lua", "Channel.lua", "Chat.lua", "Orders.lua", "Recipes.lua", "Theme.lua", "UI.lua", "Options.lua", "Minimap.lua", "Browse.lua", "Crafters.lua", "Offers.lua", "Artisans.lua", "Setup.lua", "Network.lua" }) do
     local fh = assert(io.open(ADDON_DIR .. "/" .. file))
     local src = fh:read("*a"); fh:close()
     for key in src:gmatch("T%(\"([%w_]+)\"[,%)]") do used[key] = file end -- not "TAB_" .. t

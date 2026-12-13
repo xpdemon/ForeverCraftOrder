@@ -1,8 +1,10 @@
--- ForeverCraftOrder - Chat: an order is published as an ordinary chat line.
+-- ForeverCraftOrder - Chat: an order announced in Trade, as an ordinary chat line.
 --
--- The live realms do not let an addon post a chat line itself, so the addon puts the line
--- into the chat box and the player's own Enter sends it. The line reads normally for
--- everyone and ends in a short tag the addon parses (the same in every language):
+-- Orders travel from addon to addon (Network.lua); the line in Trade is for the players
+-- without the addon (an option, on by default). The live realms do not let an addon post a
+-- chat line itself, so the addon puts the line into the chat box and the player's own Enter
+-- sends it. The line reads normally for everyone and ends in a short tag the addon parses
+-- (the same in every language), so the addon users who see it get the order too:
 --   Cherche artisan : [Item] x2, compos fournies, pourboire 5 po <FCO:k3p9:2:1:5>
 --   LF crafter: [Item] x2, mats provided, tip 5g <FCO:k3p9:2:1:5>
 -- tag = <FCO:id:quantity:mats:tip>  (mats 0 none, 1 all, 2 part; tip in whole gold)
@@ -53,8 +55,10 @@ function Chat.cleanTemplate(t)
 end
 
 function Chat.fill(template, o)
+  local link = ns.craftLink(o)
+  if link and ns.isTransmute(o.itemID, o.spellID) then link = ns.T("TRANSMUTE_LINE", link) end
   local values = {
-    item = ns.craftLink(o) or "?",
+    item = link or "?",
     qty = o.qty > 1 and (" x" .. o.qty) or "",
     mats = ns.matsText(o.mats, o),
     tip = o.tip > 0 and ns.T("GOLD", o.tip) or ns.T("NONE"),
@@ -157,22 +161,6 @@ function Chat.tradeChannel()
   end
 end
 
--- Label of the chosen place, for the form and the options.
-function Chat.targetLabel()
-  if ns.db.settings.publishTo == "addon" then return ns.T("TARGET_ADDON", ns.Channel.name()) end
-  return ns.T("TARGET_TRADE")
-end
-
--- "trade" or "addon"; from a click, so the addon channel may be joined here.
-function Chat.setTarget(where)
-  ns.db.settings.publishTo = where == "addon" and "addon" or "trade"
-  if where == "addon" then
-    ns.Channel.join()
-    C_Timer.After(1, ns.refresh) -- the channel number shows once the server let us in
-  end
-  ns.refresh()
-end
-
 local function openBox(id, label, o)
   local offer = o.kind == "offer"
   local text = "/" .. id .. " " .. (offer and Chat.offerLine(o) or Chat.line(o))
@@ -186,16 +174,11 @@ local function openBox(id, label, o)
   ns.say(ns.T(offer and "IN_BOX_OFFER" or "IN_BOX", label))
 end
 
--- Puts the order's (or offer's) line in the chat box. It goes "open" when its echo comes back.
+-- The order (or offer) is also announced in Trade, for the players without the addon: its
+-- line goes into the chat box, the player sends it with Enter. Only if the option is on and
+-- there is a Trade channel here (in a city). Returns whether the line is in the box.
 function Chat.publish(o)
-  if ns.db.settings.publishTo == "addon" then
-    local name = ns.Channel.name()
-    ns.Channel.join()
-    ns.Channel.whenJoined(function(id)
-      if id then openBox(id, id .. ". " .. name, o) else ns.say(ns.T("NO_ADDON_CHANNEL", name)) end
-    end, 5)
-    return true
-  end
+  if not ns.db.settings.announceTrade then return false end
   local id, name = Chat.tradeChannel()
   if not id then
     ns.say(ns.T("NO_TRADE"))

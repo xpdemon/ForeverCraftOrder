@@ -19,6 +19,7 @@ Recipes.lua
 Catalog.lua
 Crafters.lua
 Artisans.lua
+Network.lua
 Offers.lua
 Theme.lua
 UI.lua
